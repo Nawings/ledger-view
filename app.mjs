@@ -86,7 +86,7 @@ async function unlock(raw, remember = $('#remember').checked) {
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat?v=3',{credentials:'omit',cache:'no-store',redirect:'error'});
+    const result = await fetch('./report.dat?v=4',{credentials:'omit',cache:'no-store',redirect:'error'});
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
@@ -105,8 +105,8 @@ async function unlock(raw, remember = $('#remember').checked) {
       r.link = originals[0].settlements?.[r.id];
       if (r.link) {
         const m=r.link;
-        const secondary=[...m.docs.flatMap(d=>[d.internal,...(d.edo||[])]),m.act,...(m.periodDocs||[]),...(m.months||[])].filter(Boolean);
-        r.search += ' '+norm([m.channel,m.channel==='wb'?'ВБ Wildberries':'Озон',...m.refs.map(refText),...m.docs.map(docText),...secondary.map(t=>t.number)].join(' '));
+        const secondary=[...m.docs.flatMap(d=>[d.internal,...(d.edo||[]),...(d.paper||[])]),m.act,...(m.periodDocs||[]),...(m.months||[]),m.transaction?.entry,...(m.transaction?.docs||[]),...(m.offsets||[])].filter(Boolean);
+        r.search += ' '+norm([m.channel,m.channel==='wb'?'ВБ Wildberries':'Озон',...m.refs.map(refText),...m.docs.map(docText),...secondary.flatMap(t=>[t.number,t.upd,t.type]),...(m.earnings||[]).map(t=>t.sale)].filter(Boolean).join(' '));
       }
     }
     minDate = first(db.accounts.map(a => a.start));
@@ -316,9 +316,9 @@ function toolsBar(rows) {
   if (state.tab==='payouts') return '<div class="tools">'+
     '<label class="search">'+icon('search')+'<input type="search" id="search" autocomplete="off" spellcheck="false" aria-label="Поиск по выплатам" placeholder="Номер отчёта, счёта или платежа" value="'+esc(state.search)+'"></label>'+
     tabs([['all','Все'],['wb','WB'],['ozon','Ozon']],state.channel,'channel')+
-    select('matchStatus','Сверка',[['all','Все статусы'],['proof','УПД по номеру отчёта'],...Object.entries(statusNames).filter(([k])=>k!=='missing'||db.rows.some(r=>r.link?.status===k))],state.matchStatus)+
+    select('matchStatus','Сверка',[['all','Все статусы'],['proof','УПД по номеру отчёта'],['offset','Акты взаимозачёта WB'],['delta','Разница с PDF WB'],['basis','Документ из назначения'],['act','Возможный акт 1С'],...Object.entries(statusNames).filter(([k])=>k!=='act'&&db.rows.some(r=>r.link?.status===k))],state.matchStatus)+
     '<button class="text-btn" data-do="reset">Сбросить фильтры</button></div>'+
-    '<p class="note reconcile-note">Откройте поступление, чтобы увидеть документы и расчёт. Совпадение сумм не подтверждает закрытие в бухгалтерии. УПД на услуги показаны отдельно и не прибавляются к выплате.</p>';
+    '<p class="note reconcile-note">Нажмите на поступление, чтобы увидеть расчёт и основания. У WB сверяем сумму к выплате, у Ozon ищем сам перевод в отчёте. Документы за период показаны отдельно. Файлы — в ярлыке «Документы WB и Ozon» на рабочем столе.</p>';
   const ops = state.tab==='operations';
   const categories = [...new Set(rows.map(r=>r.category))].sort((a,b)=>a.localeCompare(b,'ru'));
   const party = state.party && db.rows.find(r=>r.party===state.party)?.label;
@@ -333,7 +333,7 @@ function filtered() {
   const q = norm(state.search).replace(/^№\s*/,'');
   if (state.tab==='payouts') return scope().rows.filter(r=>r.link &&
     (state.channel==='all'||state.channel===r.link.channel) &&
-    (state.matchStatus==='all'||state.matchStatus===r.link.status||(state.matchStatus==='proof'&&r.link.docs.some(d=>d.edo?.length))) && (!q||r.search.includes(q)));
+    passesStatus(r.link,state.matchStatus) && (!q||r.search.includes(q)));
   return scope().rows.filter(r=>(!state.pairsOnly || r.paired) && (!state.party || state.party===r.party)
     && (!state.category || state.category===r.category)
     && (state.direction==='all' || (state.direction==='in')===r.incoming)
@@ -391,33 +391,47 @@ function modal(label, html) {
   $('#dialog').innerHTML='<div class="modal-head"><h2 id="modal-title">'+esc(label)+'</h2><button class="icon" aria-label="Закрыть окно" data-do="dismiss">'+icon('close')+'</button></div>'+html;
   $('#dialog').showModal();
 }
-const statusNames={exact:'Сумма сошлась',group:'Сошлось по группе',act:'Возможный акт 1С',reference:'Только по выписке',missing:'Нет отчёта',special:'Не за продажи'};
+const statusNames={order:'Поручение найдено',registry:'Оплата по реестру',exact:'Сумма сошлась',group:'Сошлось по группе',act:'Возможный акт 1С',reference:'Только по выписке',missing:'Нет отчёта',special:'Не за продажи'};
+function passesStatus(m,key) {
+  if(key==='all'||key===m.status)return true;
+  if(key==='proof')return m.docs.some(d=>d.edo?.length||d.paper?.length);
+  if(key==='offset')return !!m.offsets?.length;
+  if(key==='delta')return m.docs.some(d=>d.original?.delta);
+  if(key==='act')return !!m.act;
+  if(key==='basis')return !!m.basis;
+  return false;
+}
 const marketName=m=>m.channel==='wb'?'WB':'Ozon';
 const statusChip=m=>'<span class="tag '+m.status+'">'+statusNames[m.status]+'</span>';
 const refText=ref=>ref.type+' № '+ref.number+(ref.date?' от '+date(ref.date):'');
 function docText(d) {
   if(d.kind==='cash') return 'Движение средств Ozon · '+range(d.from,d.to);
   if(d.kind==='accrual') return 'Начисления Ozon · '+range(d.from,d.to);
-  return (d.kind==='main'?'Основной':'Выкупы')+' № '+d.number+' · '+range(d.from,d.to);
+  return (d.kind==='main'?'Еженедельный отчёт':'Уведомление о выкупе')+' № '+d.number+' · '+range(d.from,d.to);
 }
 function linkLine(m) {
   if(!m) return '';
   const lines=m.refs.map(refText);
   if(m.channel==='wb' && m.docs.length) {
-    for(const [key,items] of group(m.docs,d=>d.from)) lines.push('Отчёты № '+items.map(d=>d.number).join(', ')+' · '+range(key,items[0].to));
-    const edoc=m.docs.flatMap(d=>d.edo||[]);
-    if(edoc.length)lines.push('СБИС · УПД по номеру отчёта: '+edoc.length);
+    for(const [key,items] of group(m.docs,d=>d.from)) lines.push(items.map(d=>(d.kind==='main'?'Отчёт':'Выкуп')+' № '+d.number).join(' + ')+' · '+range(key,items[0].to));
+    const edoc=m.docs.flatMap(d=>[...(d.edo||[]),...(d.paper||[])]);
+    if(edoc.length)lines.push('УПД по номеру отчёта: '+edoc.length+(m.offsets?.length?' · Актов зачёта: '+m.offsets.length:''));
   }
-  if(m.channel==='ozon') lines.push(...m.docs.map(docText));
+  if(m.transaction) {
+    const e=m.transaction.entry;
+    lines.unshift((m.status==='order'?'Поручение':'Оплата в Ozon')+' № '+e.number+' · строка '+e.line+' отчёта за '+date(m.transaction.from).slice(3));
+  } else if(m.channel==='ozon') lines.push(...m.docs.map(docText));
+  if(m.otherContract)lines.push('Нет отчёта по договору '+m.otherContract);
   if(m.act) lines.push('Возможный акт 1С № '+m.act.number);
   if(!lines.length) lines.push(m.reason==='compensation'?'Добровольная компенсация':'Нужен отчёт за предшествующий период');
-  return '<small class="doc-line">'+lines.map(esc).join('<br>')+'</small>';
+  const delta=m.docs.filter(d=>d.original?.delta).map(d=>'PDF № '+d.number+': '+signed(d.original.delta));
+  return '<small class="doc-line">'+lines.map(esc).join('<br>')+'</small>'+(delta.length?'<small class="paper-alert">'+delta.map(esc).join('<br>')+'</small>':'');
 }
 function payoutTotals(rows) {
-  const single=rows.filter(r=>r.link.status==='exact');
+  const single=rows.filter(r=>r.link.transaction||r.link.status==='exact');
   const shared=rows.filter(r=>r.link.status==='group');
-  const rest=rows.filter(r=>!r.link.ids);
-  return '<div class="payout-totals">'+[[rows,'Всего поступлений'],[single,'Сумма сошлась'],[shared,'Сошлось по группе'],[rest,'Без сверки с площадкой']].map(([list,label])=>
+  const rest=rows.filter(r=>!r.link.ids&&!r.link.transaction);
+  return '<div class="payout-totals">'+[[rows,'Всего поступлений'],[single,'Сверено по платежу'],[shared,'Только по группе'],[rest,'Без сверки с площадкой']].map(([list,label])=>
     '<div><span>'+label+' · '+list.length+'</span><b>'+money(sumIn(list))+'</b></div>').join('')+'</div>';
 }
 function edoCard(item) {
@@ -441,6 +455,58 @@ function registryCard(t){
   return '<article class="evidence"><div><b>1С · № '+esc(t.number)+'</b><strong>'+money(t.amount)+'</strong></div>'+
     '<small>'+date(t.date)+' · '+esc(t.type)+'</small><small>'+why+'</small><small>'+esc(t.file)+', строка '+t.line+'</small></article>';
 }
+function originalAmount(d) {
+  const o=d.original;
+  if(!o)return '';
+  if(d.kind==='main')return '<small>Оригинал WB, PDF · к перечислению '+money(o.net)+'</small>'+
+    (o.delta?'<small class="paper-alert">В PDF '+(o.delta>0?'больше':'меньше')+' на '+money(Math.abs(o.delta))+', чем в финансовом отчёте. В расчёте выплаты использован финансовый отчёт.</small>':'');
+  const fee=o.fee?' − '+money(o.fee)+' по УПД = '+money(d.amount)+' к выплате':'';
+  return '<small>Сумма выкупа в XLSX, строка '+o.sourceLine+': '+money(o.face)+fee+'</small>'+
+    (!o.fee&&o.face!==d.amount?'<small>В расчёт выплаты входит итог после удержаний, а не сумма выкупа из уведомления.</small>':'')+
+    '<small>УПД на услуги WB не заменяет исходящий УПД продавца на выкуп. В доступной выгрузке СБИС исходящий УПД к этому уведомлению не найден.</small>';
+}
+function paperDifference(m){
+  if(m.channel!=='wb'||!m.docs.length||!m.docs.every(d=>d.original))return '';
+  let total=0;
+  for(const d of m.docs){
+    const o=d.original;
+    if(d.kind==='main')total+=o.net;
+    else if(o.fee||o.face===d.amount)total+=o.face-(o.fee||0);
+    else return '';
+  }
+  const delta=total-m.bankAmount;
+  if(!delta)return '';
+  return '<p class="paper-alert">По PDF и уведомлениям за вычетом услуг по выкупу: <b>'+money(total)+'</b>. Это на '+money(Math.abs(delta))+' '+(delta>0?'больше':'меньше')+', чем '+(m.ids.length>1?'в группе переводов':'в банке')+'.</p>';
+}
+function paperCard(t) {
+  return '<article class="evidence"><div><b>УПД № '+esc(t.number)+'</b><strong>'+(Number.isInteger(t.amount)?money(t.amount):'')+'</strong></div>'+
+   '<small>'+date(t.date)+' · WB, PDF'+(t.services?.length?' · '+esc(t.services.join(', ')):'')+'</small></article>';
+}
+function offsetCards(m) {
+  if(!m.offsets?.length)return '';
+  return '<details class="period-docs offsets"><summary>Акты взаимозачёта WB · '+m.offsets.length+'</summary>'+
+    '<p class="note">Зачёт погашает долг по УПД, а не банковский перевод. Повторно вычитать его не нужно.</p>'+
+    m.offsets.map(t=>'<article class="evidence"><div><b>Акт № '+esc(t.number)+'</b><strong>'+money(t.amount)+'</strong></div><small>'+date(t.date)+' · УПД № '+esc(t.upd)+'</small><small>'+
+      (t.report?'В УПД указан отчёт № '+esc(t.report)+'.':'Дата совпадает с концом периода. Прямая связь с отчётом не установлена.')+'</small></article>').join('')+'</details>';
+}
+function ozonEntry(e) {
+  const sides=[e.debit?'Дебет '+money(e.debit):'',e.credit?'Кредит '+money(e.credit):''].filter(Boolean).join(' · ');
+  return '<article class="evidence"><b>'+esc(e.type)+' '+esc(e.label)+'</b><small>Строка '+e.line+' · '+esc(sides)+'</small></article>';
+}
+function statementCard(m) {
+  const s=m.transaction;
+  if(!s)return '';
+  const e=s.entry;
+  const basis=m.basis?'<h3>Совпал документ из назначения платежа</h3>'+ozonEntry(m.basis)+
+    '<small>Отчёт за '+date(m.basis.from).slice(3)+'. Совпали номер и сумма.'+(m.refs.some(t=>t.number===m.basis.number&&t.date!==m.basis.date)?' Дата документа отличается от даты в назначении.':'')+'</small>':'';
+  return '<h3>Отчёт о взаиморасчётах Ozon</h3><div class="report-item statement"><div><b>'+esc(e.type)+' № '+esc(e.number)+'</b><strong>'+money(e.debit)+'</strong></div>'+
+    '<small>'+date(e.date)+' · XLSX, строка '+e.line+' · договор '+esc(s.contract)+'</small><small>'+range(s.from,s.to)+'</small>'+
+    '<p class="source-note">'+(s.kind==='order'?'Совпали номер поручения, дата поручения или зачисления, сумма и договор.':'Совпали договор, дата зачисления и сумма. Номер в Ozon внутренний, а номер реестра взят из банка. Это не совпадение по номеру поручения.')+'</p>'+
+    '<details class="period-docs statement-docs"><summary>Документы и сальдо за месяц выплаты</summary>'+
+    '<p class="note">Это движение за весь месяц, а не распределение одного платежа. Сальдо показано как кредит минус дебет.</p>'+
+    '<dl>'+details([['Сальдо на начало',money(s.startBalance)],['Сальдо на конец',money(s.endBalance)]])+'</dl>'+
+    '<div class="entry-list">'+s.docs.map(ozonEntry).join('')+'</div></details>'+basis+'</div>';
+}
 function reportCard(d) {
   const info=d.kind==='cash'?'Ozon API · К перечислению за период движения средств.':
     d.kind==='accrual'?'Архив Ozon · '+num(d.count)+' строк начислений. '+(d.cashFrom?'Та же сумма в движении средств API за '+range(d.cashFrom,d.cashTo)+'.':'Это не месячный отчёт о реализации.'):
@@ -454,32 +520,38 @@ function reportCard(d) {
     entries.push(['К оплате',money(d.amount)]);
     breakdown='<details class="math"><summary>Расчёт и удержания</summary><dl>'+details(entries)+'</dl></details>';
   }
-  const evidence=d.edo?.length?'<h4>УПД на услуги · в XML указан № '+esc(d.number)+'</h4>'+d.edo.map(edoCard).join(''):'';
-  return '<div class="report-item"><div><b>'+esc(docText(d).split(' · ')[0])+'</b><strong>'+money(d.amount)+'</strong></div><small>'+range(d.from,d.to)+(d.created?' · сформирован '+date(d.created):'')+'</small><small>'+esc(info)+'</small>'+(source?'<small>'+esc(source)+'</small>':'')+breakdown+evidence+(d.internal?registryCard(d.internal):'')+'</div>';
+  const evidence=d.edo?.length||d.paper?.length?'<h4>УПД со ссылкой на № '+esc(d.number)+'</h4>'+(d.edo||[]).map(edoCard).join('')+(d.paper||[]).map(paperCard).join(''):'';
+  return '<div class="report-item"><div><b>'+esc(docText(d).split(' · ')[0])+'</b><strong>'+money(d.amount)+'</strong></div><small>'+range(d.from,d.to)+(d.created?' · сформирован '+date(d.created):'')+'</small><small>'+esc(info)+'</small>'+originalAmount(d)+(source?'<small>'+esc(source)+'</small>':'')+breakdown+evidence+(d.internal?registryCard(d.internal):'')+'</div>';
 }
 function reconciliation(r) {
   const m=r.link;
   if(!m) return '';
   const refs=m.refs.length?'<h3>Указано в назначении платежа</h3>'+m.refs.map(t=>'<div class="ref">'+esc(refText(t))+'</div>').join(''):'';
   let note='';
-  if (m.status==='special') note=m.reason==='court'?'Взыскание по исполнительному листу. Не относится к оплате продаж.':'Добровольная компенсация за пострадавшие товары. В выписке нет номера документа о компенсации.';
+  if (m.status==='special') note=m.reason==='court'?'Взыскание по исполнительному листу. Не относится к оплате продаж.':'Добровольная компенсация за пострадавшие товары. В отчётах об утрате указаны товары и количество, но нет суммы и номера этого перевода.';
   if (m.status==='missing') note='В доступных отчётах нет точного совпадения. Дата договора из назначения не подменяет номер отчёта. Нужен отчёт WB за предшествующий период.';
-  if (m.status==='reference') note='Номера взяты из банковской выписки. Подтвердить сумму по отчётам Ozon пока не удалось.';
+  if (m.status==='reference') note=m.otherContract?'Нужен отчёт о взаиморасчётах Ozon по договору '+esc(m.otherContract)+' за '+date(r.date).slice(3)+'. Подключённый кабинет возвращает другой договор.':'Номера взяты из банковской выписки. Подтвердить сумму по отчётам Ozon пока не удалось.';
   if (m.status==='act') note='Сумма совпала с актом списания в реестре 1С, но отчёт Ozon для подтверждения не найден.';
-  if (m.status==='exact') note=m.channel==='wb'?'Сумма отчётов этой компании точно совпала с поступлением. Банк не указал номера отчётов — связь установлена по расчёту.':'Итог периода совпал с платежом. Номера документов взяты из выписки. Отчёт о начислениях не заменяет подписанную первичку.';
+  if (m.status==='exact') note=m.channel==='wb'?'Итог к выплате по финансовым отчётам совпал с поступлением. В назначении нет номеров отчётов: связь расчётная. УПД и акты повторно не вычитаются.':'Итог периода совпал с переводом. Месячного отчёта о взаиморасчётах за месяц платежа пока нет.';
+  if (m.transaction)note='Строка взаиморасчётов подтверждает перевод. Сама по себе она не указывает, какая часть каждого документа оплачена.'+(m.ids?.length>1?' Итоги начислений сошлись только для всей группы платежей.':'');
   if (m.status==='group') note='Совпал общий итог группы. Какую часть каждого документа оплатили этим переводом, по доступным данным определить нельзя.';
-  const groupInfo=m.status!=='group'?'':'<h3>Поступления в группе</h3>'+m.ids.map(id=>{
+  const groupInfo=!(m.ids?.length>1)?'':'<h3>Поступления в группе</h3>'+m.ids.map(id=>{
     const row=db.rows.find(t=>t.id===id);
     return '<button class="group-link" data-related="'+id+'" '+(id===r.id?'disabled':'')+'><span>'+date(row.date)+' · № '+esc(row.doc.Номер)+(id===r.id?' · этот платёж':'')+'</span><b>'+money(row.amount)+'</b></button>';
   }).join('');
-  const totals=m.ids?'<dl class="compare">'+details([[m.ids.length>1?'Поступило по группе':'Поступило в банк',money(m.bankAmount)],['По отчётам',money(m.docsAmount)],['Разница',money(m.bankAmount-m.docsAmount)]])+'</dl>':'';
-  const monthly=m.periodDocs?.length||m.months?.length?'<details class="period-docs"><summary>Другие документы за месяц начислений</summary>'+
+  const totals=m.ids?'<dl class="compare">'+details([[m.ids.length>1?'Поступило по группе':'Поступило в банк',money(m.bankAmount)],['По финансовым отчётам',money(m.docsAmount)],['Разница',money(m.bankAmount-m.docsAmount)]])+'</dl>':'';
+  const cash=m.cashEntry;
+  const transfers=cash?'<div class="report-item cash-window"><div><b>Выплачено за период</b><strong>'+money(cash.paid)+'</strong></div><small>'+range(cash.from,cash.to)+' · движение средств Ozon, строка '+cash.line+'</small><small>'+
+    (cash.count===1?'Сумма выплаты совпала с этим переводом.':'Сумма всех переводов за период: № '+esc(cash.orders.join(', '))+'. В отчёте они указаны одним итогом.')+'</small></div>':'';
+  const monthly=m.periodDocs?.length||m.months?.length||m.earnings?.length?'<details class="period-docs earnings"><summary>Другие документы за месяц начислений</summary>'+
     '<p class="note">Совпали компания и период. Эти документы относятся ко всему месяцу, а не к отдельному переводу. В расчёт платежа они не включены.</p>'+
-    (m.months||[]).map(t=>'<article class="evidence"><b>Отчёт о реализации Ozon № '+esc(t.number)+'</b><small>'+range(t.from,t.to)+' · '+esc(t.file)+'</small></article>').join('')+
+    (m.earnings||[]).map(t=>'<article class="evidence"><b>Отчёт о реализации Ozon № '+esc(t.sale)+'</b><small>'+range(t.from,t.to)+' · детализация в локальном архиве</small></article>').join('')+
+    (m.months||[]).filter(t=>!m.earnings?.some(a=>a.sale===t.number)).map(t=>'<article class="evidence"><b>Отчёт о реализации Ozon № '+esc(t.number)+'</b><small>'+range(t.from,t.to)+' · '+esc(t.file)+'</small></article>').join('')+
     (m.periodDocs||[]).map(edoCard).join('')+'</details>':'';
-  return '<section class="reconciliation"><div class="section-head"><h2>'+marketName(m)+' · '+esc(short(db.accounts[r.account].name))+'</h2>'+statusChip(m)+'</div>'+refs+groupInfo+totals+
-   (m.docs.length?'<h3>'+(m.channel==='wb'?'Отчёты о реализации':'Сверка с отчётами Ozon')+'</h3>'+m.docs.map(reportCard).join(''):'')+
-   (m.act?registryCard(m.act):'')+monthly+'<p class="note">'+note+'</p></section>';
+  return '<section class="reconciliation"><div class="section-head"><h2>'+marketName(m)+' · '+esc(short(db.accounts[r.account].name))+'</h2>'+statusChip(m)+'</div>'+statementCard(m)+refs+
+   (note?'<p class="note">'+note+'</p>':'')+(!m.transaction?transfers:'')+groupInfo+totals+paperDifference(m)+
+   (m.docs.length?'<h3>'+(m.channel==='wb'?'Состав выплаты по отчётам WB':'Сверка с отчётами Ozon')+'</h3>'+m.docs.map(reportCard).join(''):'')+
+   offsetCards(m)+(m.act?registryCard(m.act):'')+monthly+'</section>';
 }
 
 function showRow(id) {
@@ -524,6 +596,8 @@ function help() {
     '<h3>Период и остатки</h3><p>Учитывается дата зачисления или списания банком, а не дата поручения. Суммы сверены по дням с выписками до копейки. Если даты начала различаются, начальный остаток — сумма первых доступных остатков каждой компании. Дни без выписки не считаются нулевыми.</p>'+
     '<h3>Переводы между счетами</h3><p>По умолчанию показаны банковские обороты. В сводке можно убрать обе стороны совпадающих переводов между загруженными счетами. Сверяем дату, номер, сумму и оба счёта. Если есть только одна сторона, она остаётся. Фильтр не меняет остатки.</p>'+
     '<h3>Расшифровка</h3><p>Нажмите на столбец графика, категорию или контрагента, чтобы увидеть платежи. Нажмите на платёж для просмотра реквизитов и полного назначения. Контрагенты сгруппированы по ИНН, а при его отсутствии — по названию. Категории определены автоматически, возможны ошибки.</p>'+
+    '<h3>Документы WB</h3><p>Сумма к перечислению из финансового отчёта сверяется с банком. PDF еженедельного отчёта и уведомление о выкупе проверяются отдельно. Связь между актом зачёта и УПД подтверждает сам акт. Связь УПД с отчётом устанавливается по его номеру в тексте. Совпадение выплаты по сумме не означает, что WB указал номер отчёта в платеже.</p>'+
+    '<h3>Документы Ozon</h3><p>Ищем поручение из банка в месячном отчёте о взаиморасчётах. Для оплат по реестру сверяем договор, сумму и дату зачисления. Документы месяца и суммы начислений не нужно прибавлять к платежу. Это разные способы проверить расчёт.</p>'+
     '<h3>Доступ</h3><p>При входе через личный ярлык или с галочкой «Запомнить вход» этот браузер открывает выписки автоматически. Ключ остаётся в браузере на этом устройстве. Чтобы забыть вход, нажмите «Выйти». Личный ярлык по-прежнему откроет отчёт.</p>');
 }
 function showTip(el) {

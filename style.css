@@ -319,7 +319,14 @@ dialog .primary{display:flex;margin-top:18px;width:100%;white-space:normal;text-
   .metrics{grid-template-columns:1fr}.metric-head span{display:grid}.kpi strong{font-size:1.3rem}
   .party-row{grid-template-columns:1fr auto}.party-row small{display:none}.date-fields{grid-template-columns:1fr}
 }
-.tag.exact{color:#00634e;background:#def6ec}
+.tag.exact,.tag.order{color:#00634e;background:#def6ec}
+.tag.registry{color:#24578b;background:#e4effa}
+.paper-alert,.reconciliation .paper-alert{display:block;color:#894d0a;background:#fff2dc;padding:6px 9px;border-radius:7px;line-height:1.4;margin-top:6px;width:fit-content}
+.reconciliation .source-note{padding:10px 12px;border-left:3px solid var(--green);background:#e5f4ee;color:#165649;line-height:1.5;margin:12px 0}
+.reconciliation .entry-list{max-height:350px;overflow:auto;overscroll-behavior:contain}
+.entry-list .evidence{padding-right:7px}
+.reconciliation .evidence>div>b,.report-item>div>b{min-width:0;overflow-wrap:anywhere}
+.reconciliation .report-item>div>strong{white-space:nowrap}
 .tag.group{color:#245188;background:#e6effc}
 .tag.reference,.tag.missing,.tag.act{color:#865315;background:#fff0d6}
 .doc-line{white-space:normal;color:var(--green);font-size:.87rem;font-weight:550;margin:5px 0}
