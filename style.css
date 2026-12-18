@@ -605,6 +605,25 @@ nav button{flex:none}
 }
 
 /* Annual reconciliation */
+.yr-estimate{display:flex;align-items:center;gap:12px 40px;flex-wrap:wrap;background:#153e41;color:white;margin-top:14px;border-radius:16px;padding:17px 22px}
+.yr-estimate>div{display:grid;gap:3px}
+.yr-estimate span{color:#d0e7e2;font-size:.88rem}
+.yr-estimate strong{font-size:clamp(1.16rem,1.55vw,1.46rem);letter-spacing:-.02em}
+.yr-estimate>button,.yr-estimate>span{margin-left:auto}
+.yr-estimate .text-btn{color:#b4f7dd}
+.yr-estimate.yr-partial{font-size:.92rem}
+.yr-weeks details{padding:10px 0;border-bottom:1px solid var(--line)}
+.yr-weeks .yr-scroll{margin-top:12px;max-height:420px}
+.yr-weeks th{position:sticky;top:0}
+.yr-body .yr-under>.yr-note+.yr-note{margin-top:9px}
+@media(max-width:720px){
+ .yr-estimate{gap:12px 22px;padding:14px 16px}
+ .yr-estimate>button,.yr-estimate>span{margin-left:0}
+ .yr-estimate>div{flex:1 1 152px}
+ .yr-estimate span{font-size:.81rem}
+ .yr-estimate strong{font-size:1.04rem}
+ .yr-estimate .text-btn{flex-basis:100%}
+}
 .head nav{gap:clamp(13px,1.55vw,26px);min-width:0;overflow-x:auto;scrollbar-width:thin}
 .page-head:has(.yr-filters),.yr-filters,.yr-intro,.yr-head,.yr-pager,.yr-pager>div,.yr-tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .page-head:has(.yr-filters),.yr-intro,.yr-head,.yr-pager{justify-content:space-between}

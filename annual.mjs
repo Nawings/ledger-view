@@ -1,6 +1,6 @@
 const total=(rows,f=t=>t.amount)=>rows.reduce((s,t)=>s+f(t),0);
 const names={income:'Доход',expense:'Расход',neither:'Ни то ни другое',review:'Проверить'};
-const paths={summary:'По месяцам',cost:'Себестоимость',items:'Статьи',docs:'Документы',bank:'Поступления',ozon:'Реестр Ozon',tariff:'Тарифы Ozon'};
+const paths={summary:'По месяцам',cost:'Себестоимость',tax:'Оценка УСН',paid:'Заплатил · plus-mp',items:'Статьи',docs:'Документы',bank:'Поступления',ozon:'Реестр Ozon',tariff:'Тарифы Ozon'};
 const origins={WB:'WB · дата заказа',Ozon:'Ozon · дата создания',FBO:'FBO · дата создания',FBS:'FBS · принятие в обработку'};
 const qty=(a,k)=>total(a,t=>t.cost?.[k]||0);
 const clean=s=>String(s??'').toLowerCase().replace(/ё/g,'е').trim();
@@ -25,13 +25,20 @@ export function renderYear(data,state,ui){
  const el=id=>document.getElementById(id);
  el('filters').innerHTML='';el('coverage').innerHTML='';
  if(!data){el('content').innerHTML='<div class="empty card">Обновите страницу для загрузки годовой сводной.</div>';return}
- const {orgs,blocks,bank,cost}=data;
+ const {orgs,blocks,bank,cost,paid,taxes}=data;
  const {lots,offers,receipts,sales}=cost;
- const initialView=new URLSearchParams(location.search).get('section')==='cost'?'cost':'summary';
- const y=state.annual??={company:'1',mp:'all',ym:'all',view:initialView,filter:'all',q:'',page:0,group:'all'};
+ const params=new URLSearchParams(location.search);
+ const initialView=['cost','tax','paid'].includes(params.get('section'))?params.get('section'):'summary';
+ const defaultCompany=view=>view==='tax'||view==='paid'?'all':'1';
+ const initialCompany=['0','1','2','all'].includes(params.get('company'))?params.get('company'):defaultCompany(initialView);
+ const y=state.annual??={company:initialCompany,mp:'all',ym:'all',view:initialView,filter:'all',q:'',page:0,group:'all'};
  const month=s=>longMonths[Number(s.slice(5,7))-1];
  const months=longMonths.map((t,i)=>['2026-'+String(i+1).padStart(2,'0'),t]);
- const company=e(orgs[1]),only=y.company==='1',incl=only||y.company==='all';
+ const supplier=e(orgs[1]),company=y.company==='all'?'Все компании':e(orgs[+y.company]);
+ const isTax=y.view==='tax',isPaid=y.view==='paid',full=y.mp==='all'&&y.ym==='all';
+ const rates=taxes.filter(t=>y.company==='all'||+y.company===t.i);
+ const priceSource=y.company==='1'?'Закупочные цены из собственных ордеров.':'Себестоимость по ценам «'+supplier+'». Для других юрлиц это оценка, а не подтверждение расходов.';
+ const taxMoney=value=>n(value/100)+' ₽';
  const match=(i,mp,ym)=>(y.company==='all'||+y.company===i)&&(y.mp==='all'||mp===y.mp)&&(y.ym==='all'||ym===y.ym);
  const bs=blocks.filter(t=>match(t.i,t.mp,t.ym)),ps=bank.filter(t=>match(t.i,t.mp,t.ym));
  const pick=(key,label,options)=>select('annual-'+key,label,[['all',label],...options],y[key]);
@@ -53,12 +60,16 @@ export function renderYear(data,state,ui){
  const costButton=(label,mode='all')=>button('show-cost',label,mode);
  const balance=t=>t.movement==='payment'?(t.id?payButton(t.id):chip('Нет в выписках','review')):t.movement==='buy'?'Выкуп · проверить':t.movement==='transfer'?'Третьему лицу':'Учтено';
  const status=()=>y.ym==='all'?'Январь — декабрь · неполный год':month(y.ym)+' 2026';
- const vw=Object.keys(paths).filter(k=>(incl||k!=='cost')&&(y.mp!=='WB'||!['tariff','ozon'].includes(k)));
+ const vw=Object.keys(paths).filter(k=>y.mp!=='WB'||!['tariff','ozon'].includes(k));
  if(!vw.includes(y.view))y.view='summary';
- const url=location.pathname+'?view=annual'+(y.view==='cost'?'&section=cost':'');
+ const section=['cost','tax','paid'].includes(y.view)?y.view:'summary';
+ const url=location.pathname+'?view=annual'+(section!=='summary'?'&section='+section:'')+
+   (!isPaid&&y.company!==defaultCompany(section)?'&company='+y.company:'');
  if(location.pathname+location.search!==url)history.replaceState(null,'',url);
  const controls=document.createElement('div');controls.className='yr-filters';
- controls.innerHTML=pick('company','Все компании',orgs.map((o,i)=>[i,o]))+pick('mp','Обе площадки',[['WB','WB'],['Ozon','Ozon']])+pick('ym','Весь период',months)+button('book',icon('download')+'Excel','', 'outline');
+ controls.innerHTML=(isPaid?'':pick('company','Все компании',orgs.map((o,i)=>[i,o])))+
+   (isTax||isPaid?'':pick('mp','Обе площадки',[['WB','WB'],['Ozon','Ozon']])+pick('ym','Весь период',months))+
+   button('book',icon('download')+'Excel','', 'outline');
  el('filters').append(controls);
  const root=document.createElement('section');root.className='annual';
  el('content').replaceChildren(root);
@@ -68,23 +79,26 @@ export function renderYear(data,state,ui){
  const cards='<div class="yr-grid">'+
  kpi('Доход без НДС¹',m(inc),'До удержаний площадок','yr-in')+
  kpi('Расходы площадок',m(expense),'После скидок, без вычета НДС')+
- (incl?kpi('Себестоимость · '+company,m(amt),costButton(n(missing)+' строк без цены','missing')+' · '+costButton('Заказы'),'yr-active'):kpi('Себестоимость','Не рассчитана','Цены другой компании не применяются'))+
- (only?kpi('Остаток до УСН²',m(remaining),'По найденным ценам, не чистая прибыль'):kpi('Поступило в банк',m(total(ps)),n(ps.length)+' платежей в выписках'))+'</div>';
- const caveat=note('¹ НДС по реализации расчётный. '+(only?'² Остаток не учитывает пропуски в ценах, статьи на проверке и другие расходы компании.':incl?'Закупочные цены есть только у компании «'+company+'».':'Себестоимость здесь не учтена.')+' Это не расчёт налога к уплате.');
+ kpi('Себестоимость · '+company,m(amt),costButton(n(missing)+' строк без цены','missing')+' · '+costButton('Заказы'),'yr-active')+
+ kpi('Остаток до УСН²',m(remaining),'По найденным ценам, не чистая прибыль')+'</div>';
+ const estimate=full?'<div class="yr-estimate"><div><span>Предполагаемый УСН</span><strong>'+taxMoney(by(rates,'estimated'))+'</strong></div>'+
+  '<div><span>Остаток после УСН</span><strong>'+m(by(rates,'after'))+'</strong></div>'+
+  (isTax?'<span>До вычета авансов</span>':button('view','Расчёт налога →','tax'))+'</div>':
+  '<div class="yr-estimate yr-partial">УСН считается по обеим площадкам за весь доступный период.'+button('view','Показать оценку УСН →','tax')+'</div>';
+ const caveat=note('¹ НДС по реализации расчётный. ² '+priceSource+' Без пропущенных цен, прочих расходов и неподтверждённых статей. УСН до вычета авансов, не к доплате.');
  const tabs='<div class="yr-tabs" aria-label="Годовой отчёт">'+vw.map(k=>'<button data-y="view" data-v="'+k+'" aria-pressed="'+(k===y.view)+'">'+paths[k]+'</button>').join('')+'</div>';
  const method=detail('Как посчитано и что ещё проверить',
  note('Для WB взяты пункты отчёта и отдельно выкупы с доставкой и возвратами. УПД подтверждают расходы, не увеличивая их второй раз. Недели на стыке месяцев целиком отнесены к месяцу окончания документа. Банк сгруппирован по фактической дате поступления.')+
  note('По Ozon за январь–ноябрь учтены суммы реализации, актов и других документов по реестрам. По декабрю — компоненты начислений до 17.12. Тарифы и баллы — пояснение к сумме после скидок. Выкупы, переводы третьим лицам и сами платежи показаны отдельно в реестре.')+
- note('НДС продавца по реализации: '+e(orgs[0])+' и '+company+' — 5%; '+e(orgs[2])+' — с 01.06.2026. Оценка 5/105 от суммы с налогом по периоду отчёта; по выкупам взяты суммы из уведомлений, включая строки с другими ставками. Проверьте ставки и возвраты на границе периодов. Вычета входного НДС нет. Штрафы включены в расходы.')+
+ note('НДС продавца по реализации: '+e(orgs[0])+' и '+supplier+' — 5%; '+e(orgs[2])+' — с 01.06.2026. Оценка 5/105 от суммы с налогом по периоду отчёта; по выкупам взяты суммы из уведомлений, включая строки с другими ставками. Проверьте ставки и возвраты на границе периодов. Вычета входного НДС нет. Штрафы включены в расходы.')+
  note('Для УСН 15% нужно отдельно проверить даты признания доходов, оплату поставщику, зачёты и спорные документы. Приходный ордер не подтверждает оплату. Прошлогодние документы и выплаты за декабрь 2025 года — в разделе «Статьи».'));
- root.innerHTML=banner+cards+caveat+tabs+'<div class="card yr-body" id="yr-body"></div><div class="yr-method">'+method+'</div>';
+ root.innerHTML=(isPaid?'':banner+cards+estimate+caveat)+tabs+'<div class="card yr-body" id="yr-body"></div>'+(isPaid?'':'<div class="yr-method">'+method+'</div>');
  const body=el('yr-body');
  const subhead=(title,text,extra='')=>head(title,text,extra)+'<div id="yr-results"></div>';
  const search=placeholder=>'<input type="search" id="yr-search" autocomplete="off" placeholder="'+e(placeholder)+'" aria-label="'+e(placeholder)+'" value="'+e(y.q)+'">';
  function summary(){
-  const showCost=only;
-  const cols=['Период','Доход','Расходы площадок',...(showCost?['Себестоимость','Остаток²']:[]), 'К расчётам','Банк'];
-  const row=(name,a,p)=>[name,m(by(a,'income')),m(by(a,'expense')),...(showCost?[m(qty(a,'amount')),m(by(a,'income')-by(a,'expense')-qty(a,'amount'))]:[]),m(total(a)),m(total(p))];
+  const cols=['Период','Доход','Расходы площадок','Себестоимость','Остаток²', 'К расчётам','Банк'];
+  const row=(name,a,p)=>[name,m(by(a,'income')),m(by(a,'expense')),m(qty(a,'amount')),m(by(a,'income')-by(a,'expense')-qty(a,'amount')),m(total(a)),m(total(p))];
   const rows=y.ym==='all'?months.map(([key,label])=>row(button('month',label,key)+(key==='2026-12'?minor('Неполный месяц'):''),bs.filter(t=>t.ym===key),ps.filter(t=>t.ym===key))):
     [...new Set(bs.map(t=>t.mp))].map(mp=>row(mp,bs.filter(b=>b.mp===mp),ps.filter(t=>t.mp===mp)));
   if(y.ym!=='all')cols[0]='Площадка';
@@ -92,12 +106,54 @@ export function renderYear(data,state,ui){
    table(cols,rows,row('Итого',bs,ps))+'<div class="yr-under">'+
    line('Ни то ни другое · в том числе НДС продавца',m(by(bs,'neither')))+line('На проверке · со знаком',m(by(bs,'review')))+
    line('В банк за декабрь 2025 · не прибавлено к доходам 2026',m(by(ps,'prior')))+
-   (only?line('Продано / возвращено',n(sold)+' / '+n(ret)+' шт.')+line('Без цены · продажи / возвраты',costButton(n(qty(bs,'missingSold'))+' / '+n(qty(bs,'missingRet'))+' шт.','missing')):'')+
-   (y.company==='all'?'<h3>По компаниям</h3>'+table(['Компания','Доход','Расходы площадок','К расчётам','Банк'],orgs.map((o,i)=>row(button('company',e(o),i),bs.filter(t=>t.i===i),ps.filter(t=>t.i===i)))):'')+
+   line('Продано / возвращено',n(sold)+' / '+n(ret)+' шт.')+line('Без цены · продажи / возвраты',costButton(n(qty(bs,'missingSold'))+' / '+n(qty(bs,'missingRet'))+' шт.','missing'))+
+   (y.company==='all'?'<h3>По компаниям</h3>'+table(['Компания',...cols.slice(1)],orgs.map((o,i)=>row(button('company',e(o),i),bs.filter(t=>t.i===i),ps.filter(t=>t.i===i)))):'')+
    '</div>';
  }
+ function taxView(){
+  const amounts=['base','standard','minimum','estimated','after'];
+  const calc=(name,rows)=>[name,...amounts.map(k=>{
+   const value=by(rows,k);
+   if(k==='estimated')return '<strong class="green">'+taxMoney(value)+'</strong>';
+   return ['base','after'].includes(k)?m(value):taxMoney(value);
+  })];
+  const base=(name,rows)=>[name,m(by(rows,'income')),m(by(rows,'expense')),m(by(rows,'cogs')),n(by(rows,'missing')),m(by(rows,'result'))];
+  const multiple=rates.length>1;
+  body.innerHTML=head('Предполагаемый УСН · 2026','Сравниваем 15% от положительной базы и 1% от дохода каждого юрлица. Берём большую сумму и округляем до рублей. Декабрь ещё не закрыт.',
+    multiple?'':button('company-tax','Сравнить три компании','all'))+
+   table(['Компания','База УСН','15% от базы','Минимум 1%','Оценка УСН','После УСН'],
+     rates.map(t=>calc(button('company-tax',e(t.company),t.i),[t])),multiple?calc('Итого',rates):'','yr-usn')+
+   head('Из чего сложилась база','Доход без НДС минус расходы площадок и себестоимость по найденным ценам. Выберите компанию, чтобы проверить заказы и накладные.')+
+   table(['Компания','Доход без НДС','Расходы площадок','Себестоимость','Без цены, строк','До УСН'],
+     rates.map(t=>base(button('company-cost',e(t.company),t.i),[t])),multiple?base('Итого',rates):'')+
+   '<div class="yr-under">'+
+    note('Это оценка начисления по маркетплейсам, а не сумма к доплате. Авансы по УСН не вычтены. НДС продавца уже исключён из дохода. Минимальный налог сравнивается по итогам года, не по месяцам и не по отдельным площадкам.')+
+    note('Цены взяты из ордеров «'+supplier+'». Для подтверждения расходов нужны собственные документы каждой компании и оплата поставщику. Не учтены суммы без цен, прочие расходы бизнеса и статьи на проверке.')+
+    '</div>';
+ }
+ function paidView(){
+  const companies=[...new Set([...orgs,...paid.map(t=>t.company)])];
+  const channel=(a,mp)=>a.some(t=>t.mp===mp)?m(total(a.filter(t=>t.mp===mp))):'—';
+  const detailRows=companies.map(c=>{
+   const a=paid.filter(t=>t.company===c),dates=new Map();
+   for(const t of a)for(const [start,end,amount] of t.periods){
+    const key=start+'/'+end;
+    if(!dates.has(key))dates.set(key,{start,end,values:[]});
+    dates.get(key).values.push({mp:t.mp,amount});
+   }
+   const weeks=[...dates.values()].sort((a,b)=>a.start.localeCompare(b.start));
+   return {company:c,a,weeks};
+  });
+  body.innerHTML=head('«Заплатил» · все юрлица plus-mp','Что заплатили покупатели после скидок. Это не поступления на расчётный счёт и не налоговая база. Взяты последние расчёты кабинетов за периоды 2026 года по 13 декабря.')+
+   table(['Юрлицо','Период','Недель','WB','Ozon','Заплатил'],
+    detailRows.map(({company:c,a,weeks})=>[e(c),dt(weeks[0].start)+' — '+dt(weeks.at(-1).end),weeks.length,channel(a,'WB'),channel(a,'Ozon'),'<strong>'+m(total(a))+'</strong>']),
+    ['Итого','','',channel(paid,'WB'),channel(paid,'Ozon'),m(total(paid))])+
+   '<div class="yr-under yr-weeks">'+note('Прочерк означает, что отчётов этой площадки нет. Для компаний без данных о расходах и товарах УСН не рассчитывался.')+
+   '<h3>Проверить по неделям</h3>'+detailRows.map(({company:c,a,weeks})=>detail(e(c)+' · '+m(total(a)),
+     table(['Период отчёта','WB','Ozon','Заплатил'],weeks.map(t=>[dt(t.start)+' — '+dt(t.end),channel(t.values,'WB'),channel(t.values,'Ozon'),m(total(t.values))])))).join('')+'</div>';
+ }
  function costView(){
-  const priced=sales.filter(t=>match(1,t[0],t[1])&&t[8]!==null);
+  const priced=sales.filter(t=>match(t[14],t[0],t[1])&&t[8]!==null);
   const returns=total(priced,t=>t[6]<0?t[8]:0),later=total(priced,t=>t[11]?t[8]:0);
   const choice=pick('filter','Все заказы',[['missing','Без цены'],['later','Накладная позже'],['far','Разница > 30 дней'],['return','Возвраты'],['fbs','По дате принятия FBS']]);
   body.innerHTML=head('Себестоимость · '+company,'Выберите артикул, чтобы увидеть расчёт, номер накладной и строку в Excel. Для WB указан ID строки отчёта, для Ozon — отправление.',button('csv',icon('download')+'CSV по выборке','','outline'))+
@@ -106,12 +162,12 @@ export function renderYear(data,state,ui){
    line('Без цены · продажи / возвраты',costButton(n(qty(bs,'missingSold'))+' / '+n(qty(bs,'missingRet'))+' шт.','missing'))+
    line('Ближайшая поставка позже заказа',costButton(n(qty(bs,'later'))+' строк · '+m(later),'later'))+
    (qty(bs,'fbs')?line('Декабрь FBS · по дате принятия',costButton(n(qty(bs,'fbs'))+' строк','fbs')):'')+
-   detail('Откуда взяты цены',note('«прима.xlsx» · приходные ордера компании «'+company+'». Для даты поставки взята «Дата составления» ордера М-4. В файле отдельно указан номер сопроводительного документа, но не его дата. Цена = сумма с НДС ÷ количество. Выбрана ближайшая дата в обе стороны от заказа; при равном расстоянии — более ранняя. В один день — сумма всех строк ÷ суммарное количество. Набор — сумма цен компонентов. Округление до копеек по строке продажи. Возврат уменьшает себестоимость.')+note('Это оценка по ближайшей поставке, а не списание конкретной партии. Ни старый прайс, ни скидка 20% не применялись. WB — дата заказа по Москве. Ozon — дата создания из отчёта, в декабре FBO — создание, FBS — принятие в обработку. Фильтр месяца относится к отчёту, а не к заказу.'))+'</div>'+
+   detail('Откуда взяты цены',note('«прима.xlsx» · приходные ордера компании «'+supplier+'». Для даты поставки взята «Дата составления» ордера М-4. В файле отдельно указан номер сопроводительного документа, но не его дата. Цена = сумма с НДС ÷ количество. Выбрана ближайшая дата в обе стороны от заказа; при равном расстоянии — более ранняя. В один день — сумма всех строк ÷ суммарное количество. Набор — сумма цен компонентов. Округление до копеек по строке продажи. Возврат уменьшает себестоимость.')+note('Это оценка по ближайшей поставке, а не списание конкретной партии. Ни старый прайс, ни скидка 20% не применялись. WB — дата заказа по Москве. Ozon — дата создания из отчёта, в декабре FBO — создание, FBS — принятие в обработку. Фильтр месяца относится к отчёту, а не к заказу.'))+'</div>'+
    '<div class="yr-head yr-tools">'+search('Артикул, товар, заказ, отчёт или накладная')+choice+'</div><div id="yr-results"></div>';
  }
  const lotList=t=>t[9].filter(id=>id>=0).map(id=>lots[id]);
  const lotRefs=l=>l[4].map(([i,row])=>receipts[i][2]+' / '+receipts[i][1]+' · стр. '+row).join(', ');
- const included=t=>match(1,t[0],t[1])&&(y.filter==='all'||(y.filter==='missing'&&t[8]===null)||(y.filter==='later'&&t[11])||(y.filter==='far'&&t[12]>30)||(y.filter==='return'&&t[6]<0)||(y.filter==='fbs'&&t[10]==='FBS'));
+ const included=t=>match(t[14],t[0],t[1])&&(y.filter==='all'||(y.filter==='missing'&&t[8]===null)||(y.filter==='later'&&t[11])||(y.filter==='far'&&t[12]>30)||(y.filter==='return'&&t[6]<0)||(y.filter==='fbs'&&t[10]==='FBS'));
  let offerSearch,invoiceSearch;
  function chosen(){
   const q=clean(y.q);
@@ -121,9 +177,9 @@ export function renderYear(data,state,ui){
   return sales.filter(t=>included(t)&&(offerSearch[t[5]].includes(q)||t[2].toLowerCase().includes(q)||t[3].includes(q)||String(t[13]).includes(q)||t[9].some(id=>id>=0&&invoiceSearch[id].includes(q))));
  }
  function csv(){
-  saveRows(['Площадка','Месяц отчёта','Отчёт','ID строки / отправление','Дата заказа или принятия','Основание даты','Артикул','SKU / nmID','Компоненты','Продажи минус возвраты','Себестоимость, руб.','Даты накладных','Макс. разница дней','Есть более поздняя','Цены компонентов, руб.','Накладная / ордер / строка','Статус'],chosen(),t=>{
+  saveRows(['Компания','Источник цен','Площадка','Месяц отчёта','Отчёт','ID строки / отправление','Дата заказа или принятия','Основание даты','Артикул','SKU / nmID','Компоненты','Продажи минус возвраты','Себестоимость, руб.','Даты ордеров М-4','Макс. разница дней','Есть более поздняя','Цены компонентов, руб.','Накладная / ордер / строка','Статус'],chosen(),t=>{
    const [offer,parts]=offers[t[5]],ll=t[9].map(id=>lots[id]);
-   return [t[0],t[1],t[2],t[3],dt(t[4]),origins[t[10]],offer,t[13],parts.map(c=>c[1]||'?').join(' + '),t[6],t[8]===null?null:t[8]/100,ll.map(l=>l?dt(l[1]):'?').join(' + '),t[12],t[11]?'Да':'Нет',ll.map(l=>l?unitPrice(l[3]/l[2]):'?').join(' + '),ll.map(l=>l?lotRefs(l):'?').join(' + '),t[8]===null?'Нет цены':'Оценка'];
+   return [orgs[t[14]],orgs[1],t[0],t[1],t[2],t[3],dt(t[4]),origins[t[10]],offer,t[13],parts.map(c=>c[1]||'?').join(' + '),t[6],t[8]===null?null:t[8]/100,ll.map(l=>l?dt(l[1]):'?').join(' + '),t[12],t[11]?'Да':'Нет',ll.map(l=>l?unitPrice(l[3]/l[2]):'?').join(' + '),ll.map(l=>l?lotRefs(l):'?').join(' + '),t[8]===null?'Нет цены':t[14]===1?'Свои ордера':'Оценка по ценам '+orgs[1]];
   });
  }
  let current=[];
@@ -143,7 +199,7 @@ export function renderYear(data,state,ui){
    return cap+line('Дата ордера М-4',dt(l[1])+' · '+(gap===0?'в тот же день':Math.abs(gap)+' дн. '+(gap>0?'позже':'раньше')))+
     line(m(l[3])+' ÷ '+n(l[2])+' шт.',unitPrice(l[3]/l[2]))+l[4].map(([idx,row,q,amount])=>line('Накладная № '+e(receipts[idx][2])+minor('Ордер '+e(receipts[idx][1])+' · прима.xlsx, строка '+n(row)),m(amount)+' / '+n(q)+' шт.')).join('');
   }).join('');
-  modal('Расчёт · '+offer,'<div class="yr-modal">'+note(e(t[0])+' · '+e(t[2])+' · '+(t[0]==='WB'?'строка ':'отправление ')+e(t[3]))+line(origins[t[10]],dt(t[4]))+line('Количество',signedCell(t[6])+' шт.')+line('Себестоимость',t[8]===null?'Нет цены':m(t[8]))+out+'</div>');
+  modal('Расчёт · '+offer,'<div class="yr-modal">'+note(e(orgs[t[14]])+' · '+e(t[0])+' · '+e(t[2])+' · '+(t[0]==='WB'?'строка ':'отправление ')+e(t[3]))+line('Поставки по ордерам',supplier+(t[14]===1?'':' · оценка'))+line(origins[t[10]],dt(t[4]))+line('Количество',signedCell(t[6])+' шт.')+line('Себестоимость',t[8]===null?'Нет цены':m(t[8]))+out+'</div>');
  }
  function showBlock(b){
   const receipts=(b.bankIds||[]).map(payButton);
@@ -163,7 +219,7 @@ export function renderYear(data,state,ui){
    page(a,['Товар / отчёт','Дата заказа¹','Отправление / ID','Кол-во','Ордер М-4','Цена за ед.','Себестоимость'],(t,j)=>{
     const ll=lotList(t),dates=[...new Set(ll.map(l=>dt(l[1])))];
     const price=t[8]===null?'—':unitPrice(total(ll,l=>l[3]/l[2]));
-    return [button('sale',e(offers[t[5]][0]),j)+minor(t[0]+' · '+e(t[2])),dt(t[4])+(t[10]==='FBS'?minor('¹ Принятие FBS'):''),e(t[3]),signedCell(t[6]),dates.join(' / ')||'—',price,t[8]===null?chip('Нет цены','review'):m(t[8])];
+    return [button('sale',e(offers[t[5]][0]),j)+minor(e(orgs[t[14]])+' · '+t[0]+' · '+e(t[2])),dt(t[4])+(t[10]==='FBS'?minor('¹ Принятие FBS'):''),e(t[3]),signedCell(t[6]),dates.join(' / ')||'—',price,t[8]===null?chip('Нет цены','review'):m(t[8])];
    },' · по найденным ценам '+m(total(a,t=>t[8]??0)));
   }else if(y.view==='docs'){
    const rows=bs.filter(b=>has([b.doc,b.kind,...(b.refs||[]),...b.items.flatMap(t=>[t.src,t.name]),...(b.register||[]).map(t=>t.number)])).sort((a,b)=>b.to.localeCompare(a.to));
@@ -199,10 +255,15 @@ export function renderYear(data,state,ui){
   if(act==='block'){el('dialog').close();return showBlock(blocks[+v])}
   if(act==='page'){y.page=+v;results();el('yr-results').scrollIntoView({block:'start'});return}
   reset();
-  if(act==='view')y.view=v;
+  if(act==='view'){
+   y.view=v;
+   if(v==='tax'){y.ym='all';y.mp='all'}
+  }
+  if(act==='company-cost'){y.company=v;y.view='cost';y.ym='all';y.mp='all'}
+  if(act==='company-tax'){y.company=v;y.view='tax';y.ym='all';y.mp='all'}
   if(act==='month')y.ym=v;
   if(act==='company')y.company=v;
-  if(act==='show-cost'){y.company='1';y.view='cost';y.filter=v}
+  if(act==='show-cost'){y.view='cost';y.filter=v}
   if(act==='unseen'){y.filter=v;y.view='ozon'}
   next();
  }
@@ -213,6 +274,8 @@ export function renderYear(data,state,ui){
  }
  controls.onclick=root.onclick=action;controls.onchange=root.onchange=change;
  if(y.view==='summary')summary();
+ if(isTax)taxView();
+ if(isPaid)paidView();
  if(y.view==='cost')costView();
  if(y.view==='docs')body.innerHTML=subhead('Отчёты и подтверждения','Нажмите номер для просмотра статей, УПД, реестра и связанных платежей. Ozon сгруппирован по месяцам.',search('Отчёт, УПД или статья'));
  if(y.view==='bank')body.innerHTML=subhead('Банковские поступления','Нажмите номер платежа для сверки с отчётом или реестром. Платёж не добавляется к доходу повторно.',search('Платёж, счёт или отчёт'));
@@ -227,7 +290,7 @@ export function renderYear(data,state,ui){
    (tariff?'':'<div class="yr-under yr-groups">'+Object.keys(names).map(g=>line(chip(names[g],g),m(by(bs,g)))).join('')+'</div>')+
    '<div class="yr-head yr-tools">'+search('Статья, код или документ')+pick('group','Все группы',Object.entries(names))+'</div><div id="yr-results"></div>';
  }
- if(y.view!=='summary')results();
+ if(!isTax&&!isPaid&&y.view!=='summary')results();
  let timer;
  root.oninput=ev=>{
   if(ev.target.id==='yr-search'){
