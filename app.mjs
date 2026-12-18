@@ -88,7 +88,7 @@ async function unlock(raw, remember = $('#remember').checked) {
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat?v=6',{credentials:'omit',cache:'no-store',redirect:'error'});
+    const result = await fetch('./report.dat?v=7',{credentials:'omit',cache:'no-store',redirect:'error'});
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
@@ -646,7 +646,7 @@ function showStatement(i) {
     '<strong class="big">'+money(total(a,'amount'))+'</strong><p class="note">К выплате за декабрь</p>'+
     '<button class="text-btn" data-related="'+esc(t.id)+'">Платёж № '+esc(t.order)+' от '+date(t.date)+'</button>'+
     (!dated2025(t)?'<p class="note">Декабрьская часть в январском счёте. Расчёт по группе, без разбивки между счетами от 05.01.</p>':'')+
-    '<section class="receipt-lines math">'+postingList(a)+'</section>'+
+    costLink(t.id,t.doc)+'<section class="receipt-lines math">'+postingList(a)+'</section>'+
     (pdf.length?'<details class="receipt-lines math"><summary>Все пункты PDF, включая прочерки</summary><dl>'+
       details(pdf.map(r=>[r.code+' '+r.caption,r.blank?'—':money(r.printed)]))+'</dl></details>':''));
   $('#dialog').scrollTop=0;
@@ -675,13 +675,13 @@ function wbMatrix({financial,orgs}) {
 }
 const taxGroups=[
   ['income','Доходы','Продажи и компенсации за вычетом возвратов'],
-  ['expense','Расходы','Комиссии и услуги за вычетом возврата комиссии'],
+  ['expense','Расходы','Услуги, входной НДС и договорные штрафы. Товары — отдельно ниже'],
   ['neither','Ни доход, ни расход','Без отдельной записи в доходы или расходы'],
-  ['review','Проверить','Нужны данные о НДС, зачёте или основании удержания']
+  ['review','Проверить','Для корректировок нужны исходные услуги и УКД']
 ];
 function taxBadge(tax) {
   if(!tax)return '';
-  const label=tax.label==='Входной НДС'?'Проверить НДС':tax.label;
+  const label=tax.label==='Входной НДС'?'Расход с услугой':tax.label;
   return '<span class="tax-tag tax-'+esc(tax.bucket)+'">'+esc(label)+'</span>';
 }
 function taxRows(items) {
@@ -715,9 +715,9 @@ function taxSummary(rows,orgs) {
     tabs([['market','По площадкам'],['company','По компаниям']],split,'usn-split')+'</div>'+
     '<table class="tax-summary" aria-label="Группы статей УСН">'+articleHeader(['Группа статей',...cols,'Сумма в расчёте'])+
     '<tbody>'+body+'</tbody><tfoot><tr><th scope="row">Итого по выборке</th>'+cells(rows)+'</tr></tfoot></table>'+
-    '<div class="tax-warning">'+icon('info')+'<div><b>Это сверка выплаты, а не налоговая база.</b> В доходах нужно исключить НДС продавца. '+
+    '<div class="tax-warning">'+icon('info')+'<div><b>НДС 5% без вычета.</b> Входной НДС включён в расходы с услугой. Из дохода исключите НДС продавца. '+
     (rows.some(r=>r.market==='Ozon')?'По Ozon здесь стандартная комиссия. Для расходов возьмите стоимость услуг по актам после скидок. ':'')+
-    'Себестоимость товаров учитывается отдельно.</div></div></section>';
+    'Это сверка выплаты, а не налоговая база.</div></div></section>';
 }
 function taxDetail(rows) {
   const options=taxGroups.filter(([key])=>rows.some(r=>r.tax.bucket===key));
@@ -733,6 +733,105 @@ function taxDetail(rows) {
     '<table class="tax-detail" aria-label="Учёт каждой статьи">'+articleHeader(['Статья','Учёт по УСН','Сумма в расчёте','Как учитывать'])+
     '<tbody>'+body+'</tbody></table></section>';
 }
+// Cost of goods is an additional expense estimate, not a marketplace deduction.
+function costTotals(lines) {
+  const sold=total(lines,'sold'),returned=total(lines,'returned');
+  const priced=lines.filter(t=>t.cost!==null);
+  const known=total(priced,'sold')-total(priced,'returned');
+  const invoice=total(priced,'cost'),estimate=total(lines,'estimate');
+  return {sold,returned,net:sold-returned,missing:sold-returned-known,cost:money(estimate),invoice:money(invoice),proxy:money(estimate-invoice)};
+}
+const goodsButton=(docs,text,missing=false)=>'<button class="text-btn" data-goods="'+docs.map(t=>t.n).join(',')+'" data-missing="'+(+missing)+'">'+text+icon('next')+'</button>';
+function costLink(id,doc) {
+  const data=db.articles?.costs;
+  if(!data)return '';
+  const docs=data.docs.filter(t=>t.id===id&&(!doc||t.doc===doc));
+  if(!docs.length)return '';
+  const t=costTotals(data.goods.filter(g=>docs.some(d=>d.n===g.n)));
+  return '<div class="cost-link">'+goodsButton(docs,'Себестоимость · оценка '+t.cost)+
+    '<small>Декабрь: '+num(t.net)+' шт.'+(t.missing?' · из них по справочнику '+num(t.missing)+' шт.':'')+' · вне выплаты</small></div>';
+}
+function costPanel(scope) {
+  const data=db.articles.costs;
+  if(!data)return '';
+  const ids=new Set(scope.items.map(t=>t.id+':'+t.doc));
+  const docs=data.docs.filter(d=>ids.has(d.id+':'+d.doc));
+  if(!docs.length)return '';
+  const byDoc=group(data.goods,t=>t.n);
+  const rows=list=>list.flatMap(d=>byDoc.get(d.n));
+  const all=costTotals(rows(docs));
+  const companyRows=[...group(docs,d=>d.company+' · '+d.market)].map(([name,list])=>{
+    const t=costTotals(rows(list));
+    return '<details class="cost-company"><summary><b>'+esc(name)+'</b><span>'+num(t.net)+' шт.'+(t.missing?' · по ERP '+num(t.missing):'')+'</span><strong>'+t.cost+'</strong></summary>'+
+      list.map(d=>{
+        const v=costTotals(byDoc.get(d.n));
+        return '<div class="cost-doc"><div>'+goodsButton([d],esc(d.kind)+' № '+esc(d.doc))+
+          '<small>'+range(d.from,d.to)+' · платёж № '+esc(d.order)+(d.sales?' · реализация № '+esc(d.sales):'')+'</small></div><span>'+
+          num(v.sold)+' − '+num(v.returned)+' шт.'+(v.missing?'<small>По ERP: '+num(v.missing)+' шт.</small>':'')+'</span><b>'+v.cost+'</b></div>';
+      }).join('')+'</details>';
+  }).join('');
+  return '<section class="card goods-card"><div class="cost-head"><div><h2>Себестоимость товаров · оценка</h2><p class="note">Продано '+num(all.sold)+' − возвраты '+num(all.returned)+' = '+num(all.net)+' шт.</p></div>'+
+    '<strong id="cost-total">'+all.cost+'</strong></div>'+
+    '<div class="cost-meta"><span>По накладным 2026 года · '+num(all.net-all.missing)+' шт. <b>'+all.invoice+'</b></span>'+
+    (all.missing?goodsButton(docs,'По справочнику ERP · '+num(all.missing)+' шт. · '+all.proxy,true):'')+'</div>'+
+    '<p class="cost-caveat">Берём первую закупочную цену с НДС по каждой компании, а если её нет — цену из общего справочника. Накладные на партии 2025 года и их оплата не подтверждены. Оценка показана отдельно от удержаний площадок и не меняет сумму выплаты.</p>'+
+    '<details class="goods-expand"><summary>По компаниям, отчётам и артикулам</summary>'+companyRows+'</details></section>';
+}
+function showGoods(indices,onlyMissing) {
+  const {docs,prices,goods}=db.articles.costs;
+  const list=goods.filter(t=>indices.includes(t.n)&&(!onlyMissing||t.cost===null))
+    .sort((a,b)=>(b.cost===null)-(a.cost===null)||b.cost-a.cost);
+  const d=docs[indices[0]],v=costTotals(list);
+  modal(onlyMissing?'Оценка по справочнику ERP':'Себестоимость · оценка',
+    (indices.length===1?'<p class="note">'+esc(d.company)+' · '+esc(d.kind)+' № '+esc(d.doc)+'<br>'+range(d.from,d.to)+
+      ' · платёж № '+esc(d.order)+(d.sales?'<br>Отчёт о реализации Ozon № '+esc(d.sales):'')+'</p>':'')+
+    '<div class="tax-explainer"><b>'+num(v.net)+' шт. · '+v.cost+'</b><p>'+
+    (onlyMissing?'Для товара или компонента набора нет накладной этой компании. Взята справочная цена ERP, а не цена подтверждённой закупки.':
+     'Цена × (продажи − возвраты). По накладным 2026 года: '+v.invoice+'. По общему справочнику: '+v.proxy+'. Это оценка, не сумма для КУДиР.')+'</p></div>'+
+    '<label class="goods-find">Поиск по артикулу, товару или SKU<input type="search" id="goods-search" placeholder="Например, артикул" autocomplete="off"></label>'+
+    '<section class="reconciliation" id="goods-list"></section>');
+  const renderList=()=>{
+    const query=$('#goods-search').value.toLowerCase().trim();
+    const matches=list.filter(g=>{
+      const p=prices[g.ref];
+      return [p.article,g.title,g.sku,p.company,docs[g.n].doc,...p.breakdown.map(b=>b.key)].join(' ').toLowerCase().includes(query);
+    });
+    const m=costTotals(matches);
+    $('#goods-list').innerHTML=matches.length?'<b>Найдено: '+num(m.net)+' шт. · '+m.cost+'</b>'+
+      matches.map(g=>{
+        const p=prices[g.ref],doc=docs[g.n];
+        return '<article class="evidence"><div><b>'+esc(p.article)+'</b><strong>'+money(g.estimate)+'</strong></div>'+
+          (onlyMissing?'<small>'+esc(doc.company)+' · '+esc(doc.kind)+' № '+esc(doc.doc)+' · платёж № '+esc(doc.order)+'</small>':'')+
+          '<small>'+esc(g.title)+' · '+(doc.market==='WB'?'Код WB':'SKU Ozon')+' '+esc(g.sku)+'</small>'+
+          '<small>Продано: '+num(g.sold)+' · Возвраты: '+num(g.returned)+' · Цена за шт.: '+money(p.estimate)+'</small>'+
+          p.breakdown.map(b=>'<small>'+esc(b.key)+' · '+(b.price?money(b.price)+' · накладная № '+esc(b.docs.join(', '))+' от '+date(b.date):money(b.estimate)+' · ERP: '+({invoice:'общая цена закупки',legacy:'архивная цена',price:'прайс поставщика'})[b.source])+'</small>').join('')+'</article>';
+      }).join(''):'По запросу ничего не найдено.';
+  };
+  $('#goods-search').addEventListener('input',renderList);
+  renderList();
+  $('#dialog').scrollTop=0;
+}
+const fileButton=i=>'<button class="text-btn source-dl" data-source="'+i+'">'+icon('download')+esc(db.articles.sources[i].label)+'</button>';
+function proofEntry(t) {
+  const p=t.proof;
+  if(!p)return '';
+  return '<div class="api-proof"><small>'+esc(p.text)+'</small>'+
+    (p.entries?'<details class="math"><summary>Начисления Ozon · '+p.entries.length+'</summary>'+
+    p.entries.map(e=>'<small>'+date(e.day)+' · № '+esc(e.id)+(e.sku?' · SKU '+esc(e.sku):'')+
+      (e.reason?' · '+esc(e.schema)+' · '+esc(e.reason):'')+' · '+money(e.amount)+'</small>').join('')+'</details>':'')+
+    p.files.map(fileButton).join('')+'</div>';
+}
+function ozonProof(scope) {
+  const active=new Set(scope.items.filter(t=>t.market==='Ozon').map(t=>t.company));
+  const rows=db.articles.controls?.filter(t=>active.has(t.company));
+  if(!rows?.length)return '';
+  return '<details class="card tax-help oz-proof"><summary>Акты и корректировки Ozon за декабрь</summary>'+
+    '<p>Здесь весь месяц, включая 1–7 декабря, независимо от даты счёта. Номера и итоги взяты из отчётов о взаиморасчётах. Отдельные УПД и УКД API не вернул. Не прибавляйте эти суммы к выплате.</p>'+
+    rows.map(t=>'<article class="evidence"><div><b>'+esc(t.company)+' · акт № '+esc(t.act)+'</b><strong>'+money(t.net)+'</strong></div>'+
+      '<small>Услуги по начислениям '+money(t.gross)+' − расчётная скидка '+money(t.discount)+' = итог акта, строка '+t.line+'.</small>'+
+      '<small>Отдельно: услуги партнёров № '+esc(t.agent)+' · '+money(t.other)+'; корректировки ('+t.changes+') · '+money(t.amount)+'.</small>'+
+      fileButton(t.file)+'</article>').join('')+'</details>';
+}
 function taxPage(scope,channels) {
   const rows=taxRows(scope.items);
   if(state.usnGroup!=='all'&&!rows.some(r=>r.tax.bucket===state.usnGroup))state.usnGroup='all';
@@ -741,7 +840,7 @@ function taxPage(scope,channels) {
   if(!rows.length)return '<div class="article-page">'+controls+
     '<div class="card empty">В январских счетах есть только начисления Ozon. У WB все декабрьские документы датированы 2025 годом.'+
     '<button class="outline" data-do="usn-all">Показать весь декабрь</button></div></div>';
-  return '<div class="article-page tax-page">'+controls+taxSummary(rows,scope.orgs)+taxDetail(rows)+
+  return '<div class="article-page tax-page">'+controls+taxSummary(rows,scope.orgs)+costPanel(scope)+ozonProof(scope)+taxDetail(rows)+
     '<details class="tax-help card"><summary>Как читать сводную и проверить правила УСН</summary>'+
     '<p>Знак показывает, как статья повлияла на выплату. Возврат покупателю уменьшает доход, возврат комиссии уменьшает расход. Группа «Проверить» не входит в остальные три группы.</p>'+
     '<p>Фильтр дат делит начисления по дате отчёта, выкупа или счёта. Это не год признания по УСН. Проверьте дату оплаты покупателем площадке и право распоряжаться деньгами. По прямому выкупу важна оплата или зачёт.</p>'+
@@ -749,7 +848,7 @@ function taxPage(scope,channels) {
     '<p>Разъяснения ФНС: '+[
       ['Учёт комиссии','rn77/news/activities_fts/14927948/'],['Оплата и возвраты','rn03/news/activities_fts/16317578/'],
       ['Баллы и скидки','rn77/about_fts/about_nalog/16680502/'],['Входной НДС','rn64/news/activities_fts/16583331/'],
-      ['Расходы с 2026 года','rn55/ifns/imns55_42/events/16629849/']
+      ['Расходы с 2026 года','rn55/ifns/imns55_42/events/16629849/'],['Стоимость товаров','rn77/news/archive/3776742/']
     ].map(([label,path])=>'<a href="https://www.nalog.gov.ru/'+path+'" target="_blank" rel="noopener noreferrer">'+label+'</a>').join(' · ')+'</p></details></div>';
 }
 function selectTaxGroup(key,jump) {
@@ -787,7 +886,7 @@ function renderArticles() {
     kpi('Документы 2025','check',money(base),'Отчёты, выкупы и счета до 31.12.2025','balance')+
     kpi('Декабрь в счетах 2026','calendar',money(extra),'Начисления Ozon за 29–31 декабря','')+
     kpi('Декабрь в выплатах 2026','net',money(base+extra),'Без январских начислений','')+'</div>'+
-    '<section class="card article-panel"><div class="section-head article-top">'+
+    costPanel(scope)+'<section class="card article-panel"><div class="section-head article-top">'+
     tabs([['lines','По статьям'],['docs','По документам'],['payments','По платежам']],state.articleMode,'article-mode')+
     '<span class="note">'+(byArticle?'Нажмите на статью, чтобы увидеть документы и платежи.':byDoc?'Нажмите на документ для разбивки по статьям.':'Нажмите на платёж, чтобы проверить расчёт и первичные документы.')+'</span></div>'+
     (byArticle?'<div class="article-tax-link"><span class="note">'+(orgs.length>1?'В колонках компаний — только документы 2025 года. ':'')+'Метки под статьями показывают учёт по УСН.</span><button class="text-btn" data-tab="usn">Сводная УСН 15% '+icon('next')+'</button></div>':'')+
@@ -800,7 +899,7 @@ function renderArticles() {
 }
 function postingNote(t) {
   const docs=[t.code,t.upd?'УПД № '+t.upd+' от '+date(t.updDate)+', стр. '+t.updLine:'',
-    t.linkedTitle||'',t.sales?'Реализация № '+t.sales:''];
+    t.proof?.short||t.linkedTitle||'',t.sales?'Реализация № '+t.sales:''];
   return esc(docs.filter(Boolean).join(' · '));
 }
 function showArticle(i,fee=false) {
@@ -813,7 +912,7 @@ function showArticle(i,fee=false) {
     a.sort((x,y)=>x.date.localeCompare(y.date)||x.company.localeCompare(y.company,'ru')).map(t=>
       '<article class="evidence"><div><b>'+esc(t.company)+' · '+esc(t.kind)+' № '+esc(t.doc)+'</b><strong>'+money(t.amount)+'</strong></div>'+
       '<small>от '+date(t.issued)+' · период '+range(t.from,t.to)+'</small>'+
-      (fee?'':'<small>'+postingNote(t)+'</small>')+
+      (fee?'':'<small>'+postingNote(t)+'</small>'+proofEntry(t))+
       '<button class="text-btn" data-related="'+esc(t.id)+'">Платёж № '+esc(t.order)+' от '+date(t.date)+'</button></article>').join('')+'</section>').join('');
   const taxNote=c.tax?'<div class="tax-explainer"><b>УСН 15%</b>'+taxBadge(c.tax)+'<p>'+esc(c.tax.note)+'</p></div>':'';
   modal(c.market+' · '+c.name,(fee?'<p class="note">Расчёт финансового отчёта WB. Не прибавляется к основной сводной.</p>':taxNote)+html);
@@ -825,12 +924,11 @@ function paymentBreakdown(id) {
   const lines=db.articles.items.filter(t=>t.id===id);
   return '<section class="receipt-lines"><h3>Состав платежа по статьям</h3>'+
     '<dl class="receipt-sums">'+details([['Документы 2025',money(p.base)],['Декабрь в счетах 2026',money(p.extra)],['Январь 2026',money(p.jan)],['Всего в банке',money(p.bank)]])+'</dl>'+
-    '<p class="note">'+esc(p.notes)+(p.extra?' · Расчёт по группе счетов Ozon.':'')+'</p>'+
+    '<p class="note">'+esc(p.notes)+(p.extra?' · Расчёт по группе счетов Ozon.':'')+'</p>'+costLink(id)+
     [...group(lines,t=>t.kind+' № '+t.doc+' от '+date(t.issued))].map(([label,a])=>
       '<details class="math"><summary>'+esc(label)+' · '+money(total(a,'amount'))+'</summary>'+postingList(a)+'</details>').join('')+'</section>';
 }
-function downloadBook() {
-  const book=state.tab==='usn'?db.articles.usn:db.articles;
+function downloadBook(book=state.tab==='usn'?db.articles.usn:db.articles) {
   const bytes=Uint8Array.from(atob(book.workbook),c=>c.charCodeAt(0));
   const link=document.createElement('a');
   const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
@@ -935,6 +1033,8 @@ document.addEventListener('click',e=>{
   if (!el || !db) return;
   const d=el.dataset;
   if(d.tab) return go(d.tab);
+  if(d.source!==undefined) return downloadBook(db.articles.sources[+d.source]);
+  if(d.goods!==undefined) return showGoods(d.goods.split(',').map(Number),d.missing==='1');
   if(d.usnGroup) return selectTaxGroup(d.usnGroup,true);
   if(d.do==='usn-back') {
     $('#tax-totals').focus({preventScroll:true});

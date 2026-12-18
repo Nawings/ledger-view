@@ -557,3 +557,43 @@ nav button{flex:none}
   .tax-page .tax-top .segments button{font-size:.82rem}
   .article-link .tax-tag{font-size:.72rem;padding:3px 5px}
 }
+
+.goods-card{padding:18px 22px;min-width:0}
+.cost-head,.cost-meta,.cost-link{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
+.cost-head{justify-content:space-between}
+.cost-head p{margin:4px 0 0}
+.cost-head strong{font-size:clamp(1.15rem,2vw,1.45rem);font-weight:650;font-variant-numeric:tabular-nums}
+.cost-meta{margin-top:14px;background:var(--wash);padding:11px 14px;border-radius:10px;font-size:.92rem;color:var(--muted)}
+.cost-meta b{color:var(--ink);margin-left:4px;font-weight:600}
+.cost-meta button{color:#8c4e07;margin-left:auto}
+.cost-caveat{font-size:.88rem;color:#475c67;line-height:1.55;margin:12px 0}
+.goods-expand{border-top:1px solid var(--line);padding-top:12px}
+.goods-expand summary,.oz-proof summary{width:100%;overflow-wrap:anywhere;line-height:1.5}
+.cost-company{margin-top:9px}
+.cost-company summary,.cost-doc{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(140px,.6fr);align-items:center;gap:6px 16px;padding:10px 12px;font-size:.9rem}
+.cost-company summary{background:#edf5f3;border-radius:9px}
+.cost-company summary b:before{content:'＋';margin-right:6px}
+.cost-company[open] summary b:before{content:'−'}
+.cost-company span,.cost-company strong,.cost-doc>b{text-align:right;font-variant-numeric:tabular-nums}
+.cost-company span{font-weight:450;color:#445868}
+.cost-doc{border-bottom:1px solid var(--line)}
+.cost-doc small,.cost-link small,.oz-proof small{display:block;color:var(--muted);margin:3px 0;line-height:1.5}
+.cost-link{background:#f1f6f7;border-radius:10px;padding:12px 14px;margin:12px 0;gap:4px 12px}
+[data-goods],.source-dl{display:inline-flex;align-items:center;gap:6px;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;line-height:1.4}
+[data-goods] svg,.source-dl svg{width:15px;height:15px;flex-shrink:0}
+.goods-find{display:grid;gap:5px;margin:16px 0;font-size:.87rem;font-weight:550}
+.goods-find input{width:100%;min-width:0;border:1px solid var(--line);border-radius:8px;padding:10px 12px;font:inherit;color:var(--ink)}
+.api-proof{display:block!important;background:white;padding:9px 12px;border-radius:10px;margin-top:8px}
+.source-dl{margin-top:6px;margin-right:12px;font-size:.85rem}
+.oz-proof .evidence{padding-bottom:8px}
+@media(max-width:760px){
+  .goods-card{padding:15px 13px}
+  .cost-meta{gap:6px 14px;padding:10px 8px;font-size:.84rem}
+  .cost-meta button{margin-left:0}
+  .cost-company summary,.cost-doc{grid-template-columns:minmax(0,1fr) auto;gap:3px;padding:9px 7px;font-size:.84rem}
+  .cost-company span{grid-row:2;grid-column:1/-1;text-align:left}
+  .cost-doc>div{grid-column:1/-1}
+  .cost-doc span{grid-column:1}
+  .cost-doc>b{grid-column:2;grid-row:2}
+  .cost-head strong{font-size:1.25rem}
+}
