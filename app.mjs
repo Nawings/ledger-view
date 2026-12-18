@@ -42,12 +42,14 @@ const short = name => name.replace(/^ООО /,'').replace(/[«»]/g,'');
 const range = (a,b) => date(a) + ' — ' + date(b);
 const first = list => [...list].sort()[0];
 const last = list => [...list].sort().at(-1);
-const title = {overview:'Обзор счетов', operations:'Операции', payouts:'Выплаты WB и Ozon', parties:'Контрагенты', files:'Исходные выписки'};
+const title = {overview:'Обзор счетов', operations:'Операции', payouts:'Выплаты WB и Ozon', articles:'Статьи выплат 2026 года', parties:'Контрагенты', files:'Исходные выписки'};
 let db, state, minDate, maxDate, busy = false;
 let chartPoints = [];
 const PAGE_SIZE = 25;
-const payoutsLink = () => new URLSearchParams(location.search).get('view')==='payouts';
-const queryDefaults = () => ({direction:'all', category:'', party:'', search:'', page:0, sort:'date', desc:true, pairsOnly:false, channel:'all', matchStatus:'all'});
+const linkViews = ['payouts','articles'];
+const linkedTab = () => linkViews.find(t=>t===new URLSearchParams(location.search).get('view'));
+const tabPath = tab => location.pathname+(linkViews.includes(tab)?'?view='+tab:'');
+const queryDefaults = () => ({direction:'all', category:'', party:'', search:'', page:0, sort:'date', desc:true, pairsOnly:false, channel:'all', matchStatus:'all', articleMode:'lines'});
 const defaultState = () => ({tab:'overview', account:'all', from:last([minDate,maxDate.slice(0,4)+'-01-01']), to:maxDate, external:false, breakdown:'out', ...queryDefaults()});
 
 // Store a non-exportable decryption key only in the selected browser profile.
@@ -86,7 +88,7 @@ async function unlock(raw, remember = $('#remember').checked) {
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat?v=4',{credentials:'omit',cache:'no-store',redirect:'error'});
+    const result = await fetch('./report.dat?v=5',{credentials:'omit',cache:'no-store',redirect:'error'});
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
@@ -101,6 +103,7 @@ async function unlock(raw, remember = $('#remember').checked) {
     const stream = new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'));
     const originals = await new Response(stream).json();
     db = parseFiles(originals);
+    db.articles = originals[0].articles;
     for (const r of db.rows) {
       r.link = originals[0].settlements?.[r.id];
       if (r.link) {
@@ -112,7 +115,7 @@ async function unlock(raw, remember = $('#remember').checked) {
     minDate = first(db.accounts.map(a => a.start));
     maxDate = last(db.accounts.map(a => a.end));
     state = defaultState();
-    if (payoutsLink()) Object.assign(state,{tab:'payouts',from:minDate});
+    if (linkedTab()) Object.assign(state,{tab:linkedTab(),from:minDate});
     render();
     $('#access-status').textContent = '';
     if (!saved && remember) {
@@ -165,7 +168,7 @@ async function start() {
   }
   // The personal shortcut sends the key in a fragment, never in the HTTP request.
   const token = /^#device=([\w-]{43})$/.exec(location.hash);
-  if (location.hash || location.search) history.replaceState(null,'',location.pathname+(payoutsLink()?'?view=payouts':''));
+  if (location.hash || location.search) history.replaceState(null,'',tabPath(linkedTab()));
   if (token) return unlock(token[1],true);
   const key = await deviceKey('read').catch(() => null);
   if (busy || db) return;
@@ -210,6 +213,7 @@ function render() {
   $('#page-title').textContent = title[state.tab];
   $$('[data-tab]').forEach(b=>b.setAttribute('aria-current', b.dataset.tab===state.tab ? 'page' : 'false'));
   const all = state.tab === 'files';
+  if(state.tab==='articles') return renderArticles();
   $('#filters').innerHTML = all ? '' :
     select('account','Компания',[['all','Все компании'],...db.accounts.map(a=>[a.id,a.name])],state.account,'bank')+
     '<button class="outline" data-do="dates">'+icon('calendar')+range(state.from,state.to)+icon('down')+'</button>';
@@ -230,7 +234,7 @@ function render() {
 }
 function go(tab, extra={}) {
   Object.assign(state, queryDefaults(), {tab,sort:tab==='parties'?'turnover':'date'},extra);
-  if ((tab==='payouts')!==payoutsLink()) history.replaceState(null,'',location.pathname+(tab==='payouts'?'?view=payouts':''));
+  if (location.pathname+location.search!==tabPath(tab)) history.replaceState(null,'',tabPath(tab));
   render();
   window.scrollTo(0,0);
 }
@@ -554,6 +558,175 @@ function reconciliation(r) {
    offsetCards(m)+(m.act?registryCard(m.act):'')+monthly+'</section>';
 }
 
+// The settlement date and the sales period differ at year-end. Do not mix
+// January earnings into the December breakdown or count supporting UPDs twice.
+function articleScope() {
+  const b=db.articles;
+  const report=b.report.filter(p=>(state.account==='all'||+state.account===p.account)&&
+    (state.channel==='all'||state.channel===p.market.toLowerCase()));
+  const ids=new Set(report.map(p=>p.id));
+  const orgs=b.orgs.filter(c=>report.some(p=>p.company===c));
+  return {report,orgs,items:b.items.filter(t=>ids.has(t.id)),financial:b.financial.filter(t=>ids.has(t.id))};
+}
+const dated2025=t=>t.issued.startsWith('2025-');
+const amtCell=(n,style='')=>'<td class="'+style+'">'+(n===null?'—':money(n))+'</td>';
+const amountOf=lines=>lines.length?total(lines,'amount'):null;
+const articleHeader=names=>'<thead><tr>'+names.map(n=>'<th scope="col">'+esc(n)+'</th>').join('')+'</tr></thead>';
+function articleTable(caption,headers,body) {
+  return '<div class="article-scroll" tabindex="0" role="region" aria-label="'+esc(caption)+'"><table class="article-table" aria-label="'+esc(caption)+'">'+
+    articleHeader(headers)+'<tbody>'+body+'</tbody></table></div>';
+}
+function articleMatrix({items,orgs}) {
+  const split=orgs.length>1;
+  const cells=lines=>{
+    const base=lines.filter(dated2025);
+    return amtCell(amountOf(base),'prior')+
+      (split?orgs.map(c=>amtCell(amountOf(base.filter(t=>t.company===c)))).join(''):'')+
+      amtCell(amountOf(lines.filter(t=>!dated2025(t))))+amtCell(amountOf(lines));
+  };
+  let body='<tr class="article-sum"><th scope="row">Итого к выплате</th>'+cells(items)+'</tr>';
+  for(const market of ['WB','Ozon']){
+    const lines=items.filter(t=>t.market===market);
+    if(!lines.length)continue;
+    body+='<tr class="article-group"><th scope="row">'+(market==='WB'?'Wildberries':market)+'</th>'+cells(lines)+'</tr>';
+    db.articles.categories.forEach((c,j)=>{
+      if(c.market!==market)return;
+      const a=lines.filter(t=>t.article===c.name);
+      if(a.length)body+='<tr><th scope="row"><button class="article-link" data-article="'+j+'">'+esc(c.name)+icon('next')+'</button></th>'+cells(a)+'</tr>';
+    });
+  }
+  return articleTable('Статьи начислений и удержаний',['Статья','Документы 2025',...(split?orgs:[]),'Декабрь в счетах 2026','Весь декабрь'],body);
+}
+function statementLines(items) {
+  return [...group(items,t=>t.id+':'+t.doc).values()]
+    .sort(([x],[y])=>x.issued.localeCompare(y.issued)||x.company.localeCompare(y.company,'ru')||x.doc.localeCompare(y.doc));
+}
+function documentMatrix({items}) {
+  const sums=a=>amtCell(total(a,'amount'),'prior')+amtCell(total(a.filter(t=>t.amount>0),'amount'))+
+    amtCell(total(a.filter(t=>t.amount<0),'amount'));
+  const all=statementLines(items);
+  let body='';
+  for(const prior of [true,false]){
+    const lines=items.filter(t=>dated2025(t)===prior);
+    if(!lines.length)continue;
+    body+='<tr class="article-group"><th scope="row">'+(prior?'Документы 2025':'Декабрь в счетах 2026')+'</th><td></td>'+sums(lines)+'<td></td></tr>';
+    all.forEach((a,i)=>{
+      const t=a[0];
+      if(dated2025(t)!==prior)return;
+      body+='<tr><th scope="row"><button class="article-link" data-statement="'+i+'">'+esc(t.kind)+' № '+esc(t.doc)+icon('next')+'</button>'+
+        '<small>от '+date(t.issued)+' · '+esc(t.company)+'</small></th><td>'+date(t.from)+' – '+date(t.to)+'</td>'+sums(a)+
+        '<td><button class="text-btn" data-row="'+esc(t.id)+'">№ '+esc(t.order)+'</button><small>'+date(t.date)+'</small></td></tr>';
+    });
+  }
+  return articleTable('Расчёт по документам',['Документ','Период','К выплате за декабрь','Начисления','Вычеты','Платёж'],body);
+}
+function postingList(a) {
+  return '<dl>'+a.map(t=>'<div><dt>'+esc(t.article)+'<small>'+postingNote(t)+'</small></dt><dd>'+money(t.amount)+'</dd></div>').join('')+'</dl>';
+}
+function showStatement(i) {
+  const a=statementLines(articleScope().items)[i],t=a[0];
+  const pdf=db.articles.pdfRows.filter(r=>r.doc===t.doc&&r.company===t.company);
+  modal(t.kind+' № '+t.doc,'<p class="note">'+esc(t.company)+' · от '+date(t.issued)+'<br>Период: '+range(t.from,t.to)+'</p>'+
+    '<strong class="big">'+money(total(a,'amount'))+'</strong><p class="note">К выплате за декабрь</p>'+
+    '<button class="text-btn" data-related="'+esc(t.id)+'">Платёж № '+esc(t.order)+' от '+date(t.date)+'</button>'+
+    (!dated2025(t)?'<p class="note">Декабрьская часть в январском счёте. Расчёт по группе, без разбивки между счетами от 05.01.</p>':'')+
+    '<section class="receipt-lines math">'+postingList(a)+'</section>'+
+    (pdf.length?'<details class="receipt-lines math"><summary>Все пункты PDF, включая прочерки</summary><dl>'+
+      details(pdf.map(r=>[r.code+' '+r.caption,r.blank?'—':money(r.printed)]))+'</dl></details>':''));
+  $('#dialog').scrollTop=0;
+}
+
+function receiptMatrix(report) {
+  const cells=ps=>{
+    const [base,extra,jan,bank]=['base','extra','jan','bank'].map(k=>total(ps,k));
+    return amtCell(base,'prior')+amtCell(extra)+amtCell(jan)+amtCell(bank)+amtCell(bank-base-extra-jan);
+  };
+  const body='<tr class="article-sum"><th scope="row">Итого</th><td></td>'+cells(report)+'</tr>'+
+    report.map(p=>'<tr><th scope="row"><button class="article-link" data-row="'+esc(p.id)+'">'+date(p.date)+' · № '+esc(p.order)+icon('next')+'</button><small>'+esc(p.company)+' · '+esc(p.market)+'</small></th>'+
+      '<td class="payment-ref">'+esc(p.market==='WB'?p.docs:p.references)+'</td>'+cells([p])+'</tr>').join('');
+  return articleTable('Сверка с банковской выпиской',['Платёж','Отчёты и счета','Документы 2025','Декабрь в счетах 2026','Январь 2026','В банке','Разница'],body);
+}
+function wbMatrix({financial,orgs}) {
+  if(!financial.length)return '';
+  const row=(label,value,cls='')=>'<tr class="'+cls+'"><th scope="row">'+label+'</th>'+
+    [financial,...(orgs.length>1?orgs.map(c=>financial.filter(t=>t.company===c)):[])].map((lines,i)=>
+      amtCell(lines.reduce((s,t)=>s+value(t),0),i?'':'prior')).join('')+'</tr>';
+  const body=row('Итого WB',t=>t.net,'article-group')+db.articles.labels.map((label,j)=>
+    row('<button class="article-link" data-fee="'+j+'">'+esc(label)+icon('next')+'</button>',t=>t.parts[j])).join('');
+  return '<details class="article-alt"><summary>Финансовые отчёты WB: логистика, хранение и другие статьи</summary>'+
+    '<p class="note">Здесь WB показывает ту же выплату иначе. Расходы уже учтены в основной таблице. Повторно вычитать их не нужно.</p>'+
+    articleTable('Финансовые отчёты WB',['Статья WB','Итого',...(orgs.length>1?orgs:[])],body)+'</details>';
+}
+function renderArticles() {
+  $('#coverage').innerHTML='';
+  $('#filters').innerHTML='';
+  if(!db.articles){
+    $('#content').innerHTML='<div class="empty card">Обновите страницу для загрузки сводной.</div>';
+    return;
+  }
+  $('#filters').innerHTML=select('account','Компания',[['all','Все компании'],...db.accounts.map(a=>[a.id,a.name])],state.account,'bank')+
+    '<button class="outline" data-do="article-xlsx" title="Все компании и обе площадки">'+icon('download')+'Скачать Excel</button>';
+  const scope=articleScope(),{report,orgs}=scope;
+  const [base,extra,jan,bank]=['base','extra','jan','bank'].map(k=>total(report,k));
+  const diff=bank-base-extra-jan, byArticle=state.articleMode==='lines', byDoc=state.articleMode==='docs';
+  $('#content').innerHTML='<div class="article-page">'+
+    '<div class="section-head tools">'+tabs([['all','Все площадки'],['wb','WB'],['ozon','Ozon']],state.channel,'channel')+
+    '<span class="note">Начисления за декабрь 2025 · зачисления в январе 2026</span></div>'+
+    '<div class="metrics article-metrics">'+
+    kpi('Документы 2025','check',money(base),'Отчёты, выкупы и счета до 31.12.2025','balance')+
+    kpi('Декабрь в счетах 2026','calendar',money(extra),'Начисления Ozon за 29–31 декабря','')+
+    kpi('Декабрь в выплатах 2026','net',money(base+extra),'Без январских начислений','')+'</div>'+
+    '<section class="card article-panel"><div class="section-head article-top">'+
+    tabs([['lines','По статьям'],['docs','По документам'],['payments','По платежам']],state.articleMode,'article-mode')+
+    '<span class="note">'+(byArticle?'Нажмите на статью, чтобы увидеть документы и платежи.':byDoc?'Нажмите на документ для разбивки по статьям.':'Нажмите на платёж, чтобы проверить расчёт и первичные документы.')+'</span></div>'+
+    (byArticle && orgs.length>1?'<p class="note">В колонках компаний — только документы 2025 года. Январские счета показаны отдельно.</p>':'')+
+    (byDoc?'<p class="note">УПД подтверждают расходы в отчётах WB и не вычитаются повторно. Два счёта Ozon от 05.01 в одном платеже показаны вместе.</p>':'')+
+    (byArticle?articleMatrix(scope):byDoc?documentMatrix(scope):receiptMatrix(report))+'</section>'+
+    '<div class="article-check card"><div><h2>Сверка с банком</h2><p class="note">Платежей: '+report.length+' · с документами 2025 года: '+report.filter(p=>p.base!==0).length+'</p></div>'+
+    '<dl class="compare">'+details([['Весь декабрь',money(base+extra)],['Январская часть переводов',money(jan)],['Зачислено в банк',money(bank)],['Расхождение',money(diff)]])+'</dl></div>'+
+    (state.channel!=='wb'?'<p class="note">Счета Ozon от 05.01 содержат начисления за два года. Для платежей 12 и 28 января использованы суммы по группе счетов, дневные начисления и документы о компенсации. Распределение между двумя счетами от 05.01 не подтверждено.</p>':'')+
+    wbMatrix(scope)+'</div>';
+}
+function postingNote(t) {
+  const docs=[t.code,t.upd?'УПД № '+t.upd+' от '+date(t.updDate)+', стр. '+t.updLine:'',
+    t.linkedTitle||'',t.sales?'Реализация № '+t.sales:''];
+  return esc(docs.filter(Boolean).join(' · '));
+}
+function showArticle(i,fee=false) {
+  const scope=articleScope();
+  const c=fee?{name:db.articles.labels[i],market:'WB'}:db.articles.categories[i];
+  const lines=fee?scope.financial.map(t=>({...t,amount:t.parts[i]})):
+    scope.items.filter(t=>t.market===c.market&&t.article===c.name);
+  const blocks=[['Документы 2025',lines.filter(dated2025)],['Декабрь в счетах 2026',lines.filter(t=>!dated2025(t))]];
+  const html=blocks.filter(([,a])=>a.length).map(([label,a])=>'<section class="reconciliation"><div class="section-head"><h3>'+label+'</h3><b>'+money(total(a,'amount'))+'</b></div>'+
+    a.sort((x,y)=>x.date.localeCompare(y.date)||x.company.localeCompare(y.company,'ru')).map(t=>
+      '<article class="evidence"><div><b>'+esc(t.company)+' · '+esc(t.kind)+' № '+esc(t.doc)+'</b><strong>'+money(t.amount)+'</strong></div>'+
+      '<small>от '+date(t.issued)+' · период '+range(t.from,t.to)+'</small>'+
+      (fee?'':'<small>'+postingNote(t)+'</small>')+
+      '<button class="text-btn" data-related="'+esc(t.id)+'">Платёж № '+esc(t.order)+' от '+date(t.date)+'</button></article>').join('')+'</section>').join('');
+  modal(c.market+' · '+c.name,(fee?'<p class="note">Расчёт финансового отчёта WB. Не прибавляется к основной сводной.</p>':'')+html);
+  $('#dialog').scrollTop=0;
+}
+function paymentBreakdown(id) {
+  const p=db.articles?.report.find(t=>t.id===id);
+  if(!p)return '';
+  const lines=db.articles.items.filter(t=>t.id===id);
+  return '<section class="receipt-lines"><h3>Состав платежа по статьям</h3>'+
+    '<dl class="receipt-sums">'+details([['Документы 2025',money(p.base)],['Декабрь в счетах 2026',money(p.extra)],['Январь 2026',money(p.jan)],['Всего в банке',money(p.bank)]])+'</dl>'+
+    '<p class="note">'+esc(p.notes)+(p.extra?' · Расчёт по группе счетов Ozon.':'')+'</p>'+
+    [...group(lines,t=>t.kind+' № '+t.doc+' от '+date(t.issued))].map(([label,a])=>
+      '<details class="math"><summary>'+esc(label)+' · '+money(total(a,'amount'))+'</summary>'+postingList(a)+'</details>').join('')+'</section>';
+}
+function downloadBook() {
+  const bytes=Uint8Array.from(atob(db.articles.workbook),c=>c.charCodeAt(0));
+  const link=document.createElement('a');
+  const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+  link.href=url;
+  link.download='Сводная по статьям — документы 2025 и выплаты 2026.xlsx';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+
 function showRow(id) {
   const r = db.rows.find(x=>x.id===id);
   const d = r.doc;
@@ -561,7 +734,7 @@ function showRow(id) {
   modal((r.incoming?'Поступление':'Списание')+' · '+date(r.date),
     '<strong class="big '+(r.incoming?'green':'')+'">'+signed(r.amount*(r.incoming?1:-1))+'</strong>'+
     '<p>'+esc(d.СекцияДокумент)+' № '+esc(d.Номер)+' от '+esc(d.Дата)+'</p><span class="tag">'+esc(r.category)+'</span>'+(r.paired?' <span class="tag">Между счетами</span>':'')+
-    reconciliation(r)+'<h3>Назначение платежа</h3><div class="reason">'+esc(r.purpose)+'</div>'+side('Плательщик')+side('Получатель')+
+    paymentBreakdown(id)+reconciliation(r)+'<h3>Назначение платежа</h3><div class="reason">'+esc(r.purpose)+'</div>'+side('Плательщик')+side('Получатель')+
     '<small>Источник: '+esc(db.accounts[r.account].file)+'</small><button class="primary" data-party="'+esc(r.party)+'">Все операции с контрагентом за период</button>');
 }
 
@@ -644,6 +817,11 @@ document.addEventListener('click',e=>{
   if (!el || !db) return;
   const d=el.dataset;
   if(d.tab) return go(d.tab);
+  if(d.articleMode) {state.articleMode=d.articleMode;return render();}
+  if(d.statement!==undefined) return showStatement(+d.statement);
+  if(d.article!==undefined) return showArticle(+d.article);
+  if(d.fee!==undefined) return showArticle(+d.fee,true);
+  if(d.do==='article-xlsx') return downloadBook();
   if(d.channel) {state.channel=d.channel;state.page=0;return render();}
   if(d.related) {$('#dialog').close();showRow(d.related);$('#dialog').scrollTop=0;return;}
   if(d.dir) return go('operations',{direction:d.dir});
