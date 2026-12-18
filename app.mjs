@@ -42,11 +42,12 @@ const short = name => name.replace(/^ООО /,'').replace(/[«»]/g,'');
 const range = (a,b) => date(a) + ' — ' + date(b);
 const first = list => [...list].sort()[0];
 const last = list => [...list].sort().at(-1);
-const title = {overview:'Обзор счетов', operations:'Операции', parties:'Контрагенты', files:'Исходные выписки'};
+const title = {overview:'Обзор счетов', operations:'Операции', payouts:'Выплаты WB и Ozon', parties:'Контрагенты', files:'Исходные выписки'};
 let db, state, minDate, maxDate, busy = false;
 let chartPoints = [];
 const PAGE_SIZE = 25;
-const queryDefaults = () => ({direction:'all', category:'', party:'', search:'', page:0, sort:'date', desc:true, pairsOnly:false});
+const payoutsLink = () => new URLSearchParams(location.search).get('view')==='payouts';
+const queryDefaults = () => ({direction:'all', category:'', party:'', search:'', page:0, sort:'date', desc:true, pairsOnly:false, channel:'all', matchStatus:'all'});
 const defaultState = () => ({tab:'overview', account:'all', from:last([minDate,maxDate.slice(0,4)+'-01-01']), to:maxDate, external:false, breakdown:'out', ...queryDefaults()});
 
 // Store a non-exportable decryption key only in the selected browser profile.
@@ -85,7 +86,7 @@ async function unlock(raw, remember = $('#remember').checked) {
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat',{credentials:'omit',cache:'no-store',redirect:'error'});
+    const result = await fetch('./report.dat?v=3',{credentials:'omit',cache:'no-store',redirect:'error'});
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
@@ -98,10 +99,20 @@ async function unlock(raw, remember = $('#remember').checked) {
     const plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},key,bytes.slice(12));
     stage = 'data';
     const stream = new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'));
-    db = parseFiles(await new Response(stream).json());
+    const originals = await new Response(stream).json();
+    db = parseFiles(originals);
+    for (const r of db.rows) {
+      r.link = originals[0].settlements?.[r.id];
+      if (r.link) {
+        const m=r.link;
+        const secondary=[...m.docs.flatMap(d=>[d.internal,...(d.edo||[])]),m.act,...(m.periodDocs||[]),...(m.months||[])].filter(Boolean);
+        r.search += ' '+norm([m.channel,m.channel==='wb'?'ВБ Wildberries':'Озон',...m.refs.map(refText),...m.docs.map(docText),...secondary.map(t=>t.number)].join(' '));
+      }
+    }
     minDate = first(db.accounts.map(a => a.start));
     maxDate = last(db.accounts.map(a => a.end));
     state = defaultState();
+    if (payoutsLink()) Object.assign(state,{tab:'payouts',from:minDate});
     render();
     $('#access-status').textContent = '';
     if (!saved && remember) {
@@ -154,7 +165,7 @@ async function start() {
   }
   // The personal shortcut sends the key in a fragment, never in the HTTP request.
   const token = /^#device=([\w-]{43})$/.exec(location.hash);
-  if (location.hash || location.search) history.replaceState(null,'',location.pathname);
+  if (location.hash || location.search) history.replaceState(null,'',location.pathname+(payoutsLink()?'?view=payouts':''));
   if (token) return unlock(token[1],true);
   const key = await deviceKey('read').catch(() => null);
   if (busy || db) return;
@@ -205,7 +216,7 @@ function render() {
   const {rows,accounts,reports,pairs} = scope();
   const gaps = accounts.filter(a=>a.start>state.from || a.end<state.to);
   $('#coverage').innerHTML = all ? '' : gaps.map(a=>'<div class="notice">'+icon('info')+'<span>'+esc(a.name)+': выписка доступна только за '+range(a.start,a.end)+'. Вне этого периода данные не учтены.</span></div>').join('');
-  if (!all && pairs.length) {
+  if (!all && state.tab!=='payouts' && pairs.length) {
     $('#coverage').innerHTML += '<div class="pair-line"><label><input id="external" type="checkbox" '+(state.external?'checked':'')+'>Исключить переводы между выбранными счетами</label><button class="text-btn" data-do="pairs">'+pairs.length+(pairs.length===1?' перевод':' перевода')+' на '+money(sumIn(pairs))+'</button></div>';
     if (state.pairsOnly) $('#coverage').innerHTML += '<div class="notice">'+icon('info')+'Каждый перевод показан дважды: списание с одного счёта и поступление на другой.</div>';
   }
@@ -219,6 +230,7 @@ function render() {
 }
 function go(tab, extra={}) {
   Object.assign(state, queryDefaults(), {tab,sort:tab==='parties'?'turnover':'date'},extra);
+  if ((tab==='payouts')!==payoutsLink()) history.replaceState(null,'',location.pathname+(tab==='payouts'?'?view=payouts':''));
   render();
   window.scrollTo(0,0);
 }
@@ -301,18 +313,27 @@ function partyRank(rows,incoming) {
     (parties.slice(0,5).map(p=>'<button class="party-row" data-party="'+esc(p.key)+'" data-side="'+(incoming?'in':'out')+'"><span>'+esc(p.label)+'</span><b>'+money(p.amount)+'</b><small>'+percent(p.amount,sum)+'</small></button>').join('')||'<p class="note">Нет операций</p>')+'</section>';
 }
 function toolsBar(rows) {
+  if (state.tab==='payouts') return '<div class="tools">'+
+    '<label class="search">'+icon('search')+'<input type="search" id="search" autocomplete="off" spellcheck="false" aria-label="Поиск по выплатам" placeholder="Номер отчёта, счёта или платежа" value="'+esc(state.search)+'"></label>'+
+    tabs([['all','Все'],['wb','WB'],['ozon','Ozon']],state.channel,'channel')+
+    select('matchStatus','Сверка',[['all','Все статусы'],['proof','УПД по номеру отчёта'],...Object.entries(statusNames).filter(([k])=>k!=='missing'||db.rows.some(r=>r.link?.status===k))],state.matchStatus)+
+    '<button class="text-btn" data-do="reset">Сбросить фильтры</button></div>'+
+    '<p class="note reconcile-note">Откройте поступление, чтобы увидеть документы и расчёт. Совпадение сумм не подтверждает закрытие в бухгалтерии. УПД на услуги показаны отдельно и не прибавляются к выплате.</p>';
   const ops = state.tab==='operations';
   const categories = [...new Set(rows.map(r=>r.category))].sort((a,b)=>a.localeCompare(b,'ru'));
   const party = state.party && db.rows.find(r=>r.party===state.party)?.label;
   const filter = party ? '<button data-do="unpin" class="chip">'+esc(party)+icon('close')+'</button>' : '';
-  return '<div class="tools"><label class="search">'+icon('search')+'<input type="search" autocomplete="off" spellcheck="false" id="search" aria-label="Поиск" placeholder="'+(ops?'Контрагент, ИНН, назначение или номер':'Название или ИНН')+'" value="'+esc(state.search)+'"></label>'+
+  return '<div class="tools"><label class="search">'+icon('search')+'<input type="search" autocomplete="off" spellcheck="false" id="search" aria-label="Поиск" placeholder="'+(ops?'Контрагент, назначение, № платежа или отчёта':'Название или ИНН')+'" value="'+esc(state.search)+'"></label>'+
     (ops?tabs([['all','Все'],['in','Поступления'],['out','Списания']],state.direction,'direction'):'')+
     select('category','Категория',[['','Все категории'],...categories.map(c=>[c,c])],state.category)+'</div><div class="chips">'+filter+
     (state.pairsOnly?'<button data-do="allpairs" class="chip">Взаимные переводы'+icon('close')+'</button>':'')+
     '<button class="text-btn" data-do="reset">Сбросить фильтры</button></div>';
 }
 function filtered() {
-  const q = norm(state.search);
+  const q = norm(state.search).replace(/^№\s*/,'');
+  if (state.tab==='payouts') return scope().rows.filter(r=>r.link &&
+    (state.channel==='all'||state.channel===r.link.channel) &&
+    (state.matchStatus==='all'||state.matchStatus===r.link.status||(state.matchStatus==='proof'&&r.link.docs.some(d=>d.edo?.length))) && (!q||r.search.includes(q)));
   return scope().rows.filter(r=>(!state.pairsOnly || r.paired) && (!state.party || state.party===r.party)
     && (!state.category || state.category===r.category)
     && (state.direction==='all' || (state.direction==='in')===r.incoming)
@@ -330,7 +351,8 @@ function makePartyRows(rows) {
 }
 function listResults() {
   const rows = filtered();
-  const ops = state.tab==='operations';
+  const payouts = state.tab==='payouts';
+  const ops = state.tab==='operations'||payouts;
   const data = ops ? rows : makePartyRows(rows);
   const key = state.sort;
   data.sort((a,b)=>{
@@ -341,14 +363,14 @@ function listResults() {
   state.page=Math.max(0,Math.min(pages-1,state.page));
   const chunk = data.slice(state.page*PAGE_SIZE,(state.page+1)*PAGE_SIZE);
   const plus = sumIn(rows), minus=sumOut(rows);
-  const summary = '<div class="totals"><span>'+(!ops?'Контрагентов: '+num(data.length)+' · ':'')+plural(rows.length)+'</span><span>Поступило <b class="green">'+money(plus)+'</b></span><span>Списано <b>'+money(minus)+'</b></span><span>Разница <b>'+signed(plus-minus)+'</b></span></div>';
+  const summary = payouts ? payoutTotals(rows) : '<div class="totals"><span>'+(!ops?'Контрагентов: '+num(data.length)+' · ':'')+plural(rows.length)+'</span><span>Поступило <b class="green">'+money(plus)+'</b></span><span>Списано <b>'+money(minus)+'</b></span><span>Разница <b>'+signed(plus-minus)+'</b></span></div>';
   if (!rows.length) {
     $('#results').innerHTML = '<div class="card empty">По этим условиям ничего не найдено.<button data-do="reset" class="primary">Сбросить фильтры</button></div>'; return;
   }
-  const header = ops ? th('date','Дата')+'<th>Компания</th>'+th('label','Контрагент и назначение')+'<th>Категория</th>'+th('amount','Сумма') :
+  const header = payouts ? th('date','Поступление')+'<th>Компания</th>'+th('label','Площадка и документы')+'<th>Сверка</th>'+th('amount','Сумма') : ops ? th('date','Дата')+'<th>Компания</th>'+th('label','Контрагент и назначение')+'<th>Категория / сверка</th>'+th('amount','Сумма') :
     th('label','Контрагент')+th('n','Операций')+th('plus','Поступления')+th('minus','Списания')+th('net','Разница')+th('turnover','Оборот');
   const body = chunk.map(r=>ops ?
-    '<tr data-row="'+r.id+'"><td>'+date(r.date)+'<small>№ '+esc(r.doc.Номер)+'</small></td><td>'+esc(short(db.accounts[r.account].name))+'</td><td><button class="name" data-row="'+r.id+'">'+esc(r.label)+'</button><small class="purpose">'+esc(r.purpose)+'</small></td><td><span class="tag">'+esc(r.category)+'</span>'+(r.paired?'<small>Между счетами</small>':'')+'</td><td class="'+(r.incoming?'green':'')+'"><b>'+signed((r.incoming?1:-1)*r.amount)+'</b></td></tr>' :
+    '<tr data-row="'+r.id+'"><td>'+date(r.date)+'<small>№ '+esc(r.doc.Номер)+'</small></td><td>'+esc(short(db.accounts[r.account].name))+'</td><td><button class="name" data-row="'+r.id+'">'+(payouts?marketName(r.link)+' · ':'')+esc(r.label)+'</button>'+linkLine(r.link)+(payouts?'':'<small class="purpose">'+esc(r.purpose)+'</small>')+'</td><td>'+(r.link?statusChip(r.link):'<span class="tag">'+esc(r.category)+'</span>')+(r.paired?'<small>Между счетами</small>':'')+'</td><td class="'+(r.incoming?'green':'')+'"><b>'+signed((r.incoming?1:-1)*r.amount)+'</b></td></tr>' :
     '<tr data-party="'+esc(r.key)+'"><td><button class="name" data-party="'+esc(r.key)+'">'+esc(r.label)+'</button><small>'+esc(r.inn?'ИНН '+r.inn:'Без ИНН')+'</small></td><td>'+num(r.n)+'</td><td>'+money(r.plus)+'</td><td>'+money(r.minus)+'</td><td class="'+tone(r.net)+'">'+signed(r.net)+'</td><td><b>'+money(r.turnover)+'</b></td></tr>').join('');
   const pagination = pages>1?'<div class="pagination"><button aria-label="Назад" class="outline" data-page="-1" '+(!state.page?'disabled':'')+'>'+icon('prev')+'</button><span>Страница '+(state.page+1)+' из '+pages+'</span><button aria-label="Далее" class="outline" data-page="1" '+(state.page+1>=pages?'disabled':'')+'>'+icon('next')+'</button></div>':'';
   $('#results').innerHTML = summary+'<section class="card list"><div class="table-wrap"><table class="'+(ops?'ops':'parties')+'"><thead><tr>'+header+'</tr></thead><tbody>'+body+'</tbody></table></div>'+pagination+'</section>';
@@ -369,6 +391,97 @@ function modal(label, html) {
   $('#dialog').innerHTML='<div class="modal-head"><h2 id="modal-title">'+esc(label)+'</h2><button class="icon" aria-label="Закрыть окно" data-do="dismiss">'+icon('close')+'</button></div>'+html;
   $('#dialog').showModal();
 }
+const statusNames={exact:'Сумма сошлась',group:'Сошлось по группе',act:'Возможный акт 1С',reference:'Только по выписке',missing:'Нет отчёта',special:'Не за продажи'};
+const marketName=m=>m.channel==='wb'?'WB':'Ozon';
+const statusChip=m=>'<span class="tag '+m.status+'">'+statusNames[m.status]+'</span>';
+const refText=ref=>ref.type+' № '+ref.number+(ref.date?' от '+date(ref.date):'');
+function docText(d) {
+  if(d.kind==='cash') return 'Движение средств Ozon · '+range(d.from,d.to);
+  if(d.kind==='accrual') return 'Начисления Ozon · '+range(d.from,d.to);
+  return (d.kind==='main'?'Основной':'Выкупы')+' № '+d.number+' · '+range(d.from,d.to);
+}
+function linkLine(m) {
+  if(!m) return '';
+  const lines=m.refs.map(refText);
+  if(m.channel==='wb' && m.docs.length) {
+    for(const [key,items] of group(m.docs,d=>d.from)) lines.push('Отчёты № '+items.map(d=>d.number).join(', ')+' · '+range(key,items[0].to));
+    const edoc=m.docs.flatMap(d=>d.edo||[]);
+    if(edoc.length)lines.push('СБИС · УПД по номеру отчёта: '+edoc.length);
+  }
+  if(m.channel==='ozon') lines.push(...m.docs.map(docText));
+  if(m.act) lines.push('Возможный акт 1С № '+m.act.number);
+  if(!lines.length) lines.push(m.reason==='compensation'?'Добровольная компенсация':'Нужен отчёт за предшествующий период');
+  return '<small class="doc-line">'+lines.map(esc).join('<br>')+'</small>';
+}
+function payoutTotals(rows) {
+  const single=rows.filter(r=>r.link.status==='exact');
+  const shared=rows.filter(r=>r.link.status==='group');
+  const rest=rows.filter(r=>!r.link.ids);
+  return '<div class="payout-totals">'+[[rows,'Всего поступлений'],[single,'Сумма сошлась'],[shared,'Сошлось по группе'],[rest,'Без сверки с площадкой']].map(([list,label])=>
+    '<div><span>'+label+' · '+list.length+'</span><b>'+money(sumIn(list))+'</b></div>').join('')+'</div>';
+}
+function edoCard(item) {
+  const u=new URL(item.link);
+  const open=u.origin==='https://online.sbis.ru'&&u.pathname==='/opendoc.html'&&!u.username&&!u.password?
+    '<a href="'+esc(u.href)+'" rel="noopener noreferrer" target="_blank">Открыть в СБИС ↗</a>':'';
+  const label=item.kind+' № '+item.number;
+  const lines=item.lines.map(t=>[t.name,money(t.amount)]);
+  const firstLine=item.lines[0].name;
+  const subject=item.contract?'Услуги по договору '+item.contract:
+    (/возмещение/i.test(firstLine)?'Возмещение расходов'+(item.lines.some(t=>/штраф/i.test(t.name))?' и штрафы':''):firstLine.split(/ по отч[её]ту/i)[0]);
+  return '<article class="evidence"><div><b>'+esc(label)+'</b><strong>'+money(item.amount)+'</strong></div>'+
+    '<small>'+date(item.date)+' · '+esc(subject)+'</small>'+
+    '<details class="math"><summary>Строки УПД и статус</summary><dl>'+details(lines)+'</dl>'+
+    (item.state?'<small>Статус в СБИС: '+esc(item.state)+'</small>':'')+'</details>'+open+'</article>';
+}
+function registryCard(t){
+  const why=t.by==='number'?'В уведомлении указан номер этого отчёта WB.':t.by==='gross'?
+    'Совпали дата окончания и сумма продаж до удержаний. Номера отчёта WB в реестре нет.':
+    'Совпали организация и сумма, даты близки. В акте не указан номер из платежа — связь требует проверки.';
+  return '<article class="evidence"><div><b>1С · № '+esc(t.number)+'</b><strong>'+money(t.amount)+'</strong></div>'+
+    '<small>'+date(t.date)+' · '+esc(t.type)+'</small><small>'+why+'</small><small>'+esc(t.file)+', строка '+t.line+'</small></article>';
+}
+function reportCard(d) {
+  const info=d.kind==='cash'?'Ozon API · К перечислению за период движения средств.':
+    d.kind==='accrual'?'Архив Ozon · '+num(d.count)+' строк начислений. '+(d.cashFrom?'Та же сумма в движении средств API за '+range(d.cashFrom,d.cashTo)+'.':'Это не месячный отчёт о реализации.'):
+    (d.source==='api'?'WB API · Итого к оплате':d.filename?'Сводный отчёт WB · Итого к оплате':'Архив WB · Расчёт по строкам отчёта')+(d.count?' · '+num(d.count)+' строк':'')+(d.checked?' · Сверено с файлом':'');
+  const source=d.filename?d.filename+' · Sheet1, строка '+d.line:d.file;
+  let breakdown='';
+  if (d.parts) {
+    const labels=['К перечислению за товар','Логистика','Хранение','Штрафы','Удержания','Приёмка','Корректировка вознаграждения','Изменение срока перечисления','Участие в программе лояльности','Удержано баллов по программе лояльности'];
+    const entries=d.parts.flatMap((v,i)=>!i||v?[[labels[i],i?signed(-v):money(v)]]:[]);
+    if(d.amount!==d.calculated) entries.push(['Разница с итогом отчёта',signed(d.amount-d.calculated)]);
+    entries.push(['К оплате',money(d.amount)]);
+    breakdown='<details class="math"><summary>Расчёт и удержания</summary><dl>'+details(entries)+'</dl></details>';
+  }
+  const evidence=d.edo?.length?'<h4>УПД на услуги · в XML указан № '+esc(d.number)+'</h4>'+d.edo.map(edoCard).join(''):'';
+  return '<div class="report-item"><div><b>'+esc(docText(d).split(' · ')[0])+'</b><strong>'+money(d.amount)+'</strong></div><small>'+range(d.from,d.to)+(d.created?' · сформирован '+date(d.created):'')+'</small><small>'+esc(info)+'</small>'+(source?'<small>'+esc(source)+'</small>':'')+breakdown+evidence+(d.internal?registryCard(d.internal):'')+'</div>';
+}
+function reconciliation(r) {
+  const m=r.link;
+  if(!m) return '';
+  const refs=m.refs.length?'<h3>Указано в назначении платежа</h3>'+m.refs.map(t=>'<div class="ref">'+esc(refText(t))+'</div>').join(''):'';
+  let note='';
+  if (m.status==='special') note=m.reason==='court'?'Взыскание по исполнительному листу. Не относится к оплате продаж.':'Добровольная компенсация за пострадавшие товары. В выписке нет номера документа о компенсации.';
+  if (m.status==='missing') note='В доступных отчётах нет точного совпадения. Дата договора из назначения не подменяет номер отчёта. Нужен отчёт WB за предшествующий период.';
+  if (m.status==='reference') note='Номера взяты из банковской выписки. Подтвердить сумму по отчётам Ozon пока не удалось.';
+  if (m.status==='act') note='Сумма совпала с актом списания в реестре 1С, но отчёт Ozon для подтверждения не найден.';
+  if (m.status==='exact') note=m.channel==='wb'?'Сумма отчётов этой компании точно совпала с поступлением. Банк не указал номера отчётов — связь установлена по расчёту.':'Итог периода совпал с платежом. Номера документов взяты из выписки. Отчёт о начислениях не заменяет подписанную первичку.';
+  if (m.status==='group') note='Совпал общий итог группы. Какую часть каждого документа оплатили этим переводом, по доступным данным определить нельзя.';
+  const groupInfo=m.status!=='group'?'':'<h3>Поступления в группе</h3>'+m.ids.map(id=>{
+    const row=db.rows.find(t=>t.id===id);
+    return '<button class="group-link" data-related="'+id+'" '+(id===r.id?'disabled':'')+'><span>'+date(row.date)+' · № '+esc(row.doc.Номер)+(id===r.id?' · этот платёж':'')+'</span><b>'+money(row.amount)+'</b></button>';
+  }).join('');
+  const totals=m.ids?'<dl class="compare">'+details([[m.ids.length>1?'Поступило по группе':'Поступило в банк',money(m.bankAmount)],['По отчётам',money(m.docsAmount)],['Разница',money(m.bankAmount-m.docsAmount)]])+'</dl>':'';
+  const monthly=m.periodDocs?.length||m.months?.length?'<details class="period-docs"><summary>Другие документы за месяц начислений</summary>'+
+    '<p class="note">Совпали компания и период. Эти документы относятся ко всему месяцу, а не к отдельному переводу. В расчёт платежа они не включены.</p>'+
+    (m.months||[]).map(t=>'<article class="evidence"><b>Отчёт о реализации Ozon № '+esc(t.number)+'</b><small>'+range(t.from,t.to)+' · '+esc(t.file)+'</small></article>').join('')+
+    (m.periodDocs||[]).map(edoCard).join('')+'</details>':'';
+  return '<section class="reconciliation"><div class="section-head"><h2>'+marketName(m)+' · '+esc(short(db.accounts[r.account].name))+'</h2>'+statusChip(m)+'</div>'+refs+groupInfo+totals+
+   (m.docs.length?'<h3>'+(m.channel==='wb'?'Отчёты о реализации':'Сверка с отчётами Ozon')+'</h3>'+m.docs.map(reportCard).join(''):'')+
+   (m.act?registryCard(m.act):'')+monthly+'<p class="note">'+note+'</p></section>';
+}
+
 function showRow(id) {
   const r = db.rows.find(x=>x.id===id);
   const d = r.doc;
@@ -376,7 +489,7 @@ function showRow(id) {
   modal((r.incoming?'Поступление':'Списание')+' · '+date(r.date),
     '<strong class="big '+(r.incoming?'green':'')+'">'+signed(r.amount*(r.incoming?1:-1))+'</strong>'+
     '<p>'+esc(d.СекцияДокумент)+' № '+esc(d.Номер)+' от '+esc(d.Дата)+'</p><span class="tag">'+esc(r.category)+'</span>'+(r.paired?' <span class="tag">Между счетами</span>':'')+
-    '<h3>Назначение платежа</h3><div class="reason">'+esc(r.purpose)+'</div>'+side('Плательщик')+side('Получатель')+
+    reconciliation(r)+'<h3>Назначение платежа</h3><div class="reason">'+esc(r.purpose)+'</div>'+side('Плательщик')+side('Получатель')+
     '<small>Источник: '+esc(db.accounts[r.account].file)+'</small><button class="primary" data-party="'+esc(r.party)+'">Все операции с контрагентом за период</button>');
 }
 
@@ -442,6 +555,8 @@ document.addEventListener('change',e=>{
     state.page=0;
     if(!scope().rows.some(r=>r.category===state.category)) state.category='';
     render();
+  } else if (el.id==='matchStatus') {
+    state.matchStatus=el.value;state.page=0;listResults();
   } else if (el.id==='category') {
     state.category=el.value;state.page=0;listResults();
   } else if (el.id==='external') {
@@ -455,6 +570,8 @@ document.addEventListener('click',e=>{
   if (!el || !db) return;
   const d=el.dataset;
   if(d.tab) return go(d.tab);
+  if(d.channel) {state.channel=d.channel;state.page=0;return render();}
+  if(d.related) {$('#dialog').close();showRow(d.related);$('#dialog').scrollTop=0;return;}
   if(d.dir) return go('operations',{direction:d.dir});
   if(d.cat) return go('operations',{category:d.cat,direction:state.breakdown});
   if(d.party) return go('operations',{party:d.party,direction:d.side||'all',category:state.tab==='parties'?state.category:''});
