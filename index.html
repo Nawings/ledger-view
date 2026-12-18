@@ -9,21 +9,23 @@
   <title>Поток · Банковские выписки</title>
   <link rel="icon" href="mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
-  <script type="module" src="app.mjs"></script>
+  <script type="module" src="app.mjs?v=2"></script>
 </head>
 <body>
-  <div id="gate">
+  <div id="loading" role="status">Открываем выписки…</div>
+  <div id="gate" hidden>
     <main class="welcome">
       <section class="signin">
         <div class="brand"><img src="mark.svg" alt="" width="39" height="39">Поток</div>
         <h1>Банковские выписки</h1>
-        <p>Введите ключ доступа или выберите файл ключа, чтобы открыть отчёт.</p>
+        <p>На своём компьютере откройте ярлык «Банковские выписки» на рабочем столе. На другом устройстве войдите с помощью ключа.</p>
         <form id="unlock" autocomplete="off">
           <label for="key">Ключ доступа</label>
           <div class="key-field">
             <input id="key" type="password" placeholder="Вставьте ключ" maxlength="160" autocapitalize="off" autocomplete="off" spellcheck="false">
             <button type="button" class="icon" id="reveal" aria-label="Показать ключ" data-icon="eye"></button>
           </div>
+          <label class="remember"><input type="checkbox" id="remember">Запомнить вход в этом браузере</label>
           <div id="error" class="error" role="alert"></div>
           <button class="primary" type="submit" id="enter">Открыть выписки</button>
           <div class="or">или</div>
@@ -46,11 +48,12 @@
         <nav aria-label="Разделы отчёта">
           <button data-tab="overview">Обзор</button><button data-tab="operations">Операции</button><button data-tab="parties">Контрагенты</button><button data-tab="files">Выписки</button>
         </nav>
-        <div class="actions"><button type="button" data-do="help" class="icon" aria-label="Как читать отчёт" title="Как читать отчёт" data-icon="help"></button><button class="outline" type="button" data-do="lock"><span data-icon="lock"></span>Закрыть</button></div>
+        <div class="actions"><button type="button" data-do="help" class="icon" aria-label="Как читать отчёт" title="Как читать отчёт" data-icon="help"></button><button class="outline" type="button" data-do="lock" title="Забыть вход в этом браузере"><span data-icon="lock"></span>Выйти</button></div>
       </div>
     </header>
     <main class="shell">
       <div class="page-head"><h1 id="page-title"></h1><div id="filters"></div></div>
+      <div id="access-status" role="status"></div>
       <div id="coverage"></div>
       <div id="content"></div>
       <footer><span data-icon="shield"></span> Данные сверены с ежедневными остатками банка <button class="text-btn" data-do="help">Как читать отчёт</button></footer>
@@ -58,5 +61,6 @@
   </div>
   <dialog id="dialog" aria-labelledby="modal-title"></dialog>
   <div id="tip" role="tooltip" hidden></div>
+  <noscript>Для просмотра включите JavaScript в браузере.</noscript>
 </body>
 </html>

@@ -49,14 +49,38 @@ const PAGE_SIZE = 25;
 const queryDefaults = () => ({direction:'all', category:'', party:'', search:'', page:0, sort:'date', desc:true, pairsOnly:false});
 const defaultState = () => ({tab:'overview', account:'all', from:last([minDate,maxDate.slice(0,4)+'-01-01']), to:maxDate, external:false, breakdown:'out', ...queryDefaults()});
 
-async function unlock(raw) {
+// Store a non-exportable decryption key only in the selected browser profile.
+function deviceKey(action, key) {
+  return new Promise((resolve,reject) => {
+    const request = indexedDB.open('ledger-view-device',1);
+    request.onupgradeneeded = () => request.result.createObjectStore('access');
+    request.onerror = request.onblocked = () => reject(new Error('Storage unavailable'));
+    request.onsuccess = () => {
+      const store = request.result;
+      try {
+        const tx = store.transaction('access', action === 'read' ? 'readonly' : 'readwrite');
+        const keys = tx.objectStore('access');
+        const op = action === 'read' ? keys.get('report') : action === 'save' ? keys.put(key,'report') : keys.delete('report');
+        tx.oncomplete = () => resolve(op.result);
+        tx.onabort = () => reject(tx.error);
+      } catch (e) { reject(e); }
+      finally { store.close(); }
+    };
+  });
+}
+async function unlock(raw, remember = $('#remember').checked) {
   if (busy || db) return;
-  const secret = raw.trim();
-  const fail = s => $('#error').textContent = s;
-  if (!/^[\w-]{43}$/.test(secret)) return fail('Нужен ключ из файла «Ключ.txt» (43 символа).');
+  const saved = typeof raw !== 'string';
+  const secret = saved ? '' : raw.trim();
+  const fail = s => {
+    $('#loading').hidden = true;
+    $('#gate').hidden = false;
+    $('#error').textContent = s;
+  };
+  if (!saved && !/^[\w-]{43}$/.test(secret)) return fail('Нужен ключ из файла «Ключ.txt» (43 символа).');
   if (!crypto.subtle || !globalThis.DecompressionStream) return fail('Откройте сайт по HTTPS в актуальном Chrome, Edge, Firefox или Safari.');
   busy = true;
-  fail('');
+  $('#error').textContent = '';
   $('#enter').disabled = true;
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
@@ -65,9 +89,12 @@ async function unlock(raw) {
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
-    const rawKey = Uint8Array.from(atob(secret.replace(/-/g,'+').replace(/_/g,'/')+'='), c => c.charCodeAt(0));
-    const key = await crypto.subtle.importKey('raw',rawKey,'AES-GCM',false,['decrypt']);
-    rawKey.fill(0);
+    let key = raw;
+    if (!saved) {
+      const rawKey = Uint8Array.from(atob(secret.replace(/-/g,'+').replace(/_/g,'/')+'='), c => c.charCodeAt(0));
+      key = await crypto.subtle.importKey('raw',rawKey,'AES-GCM',false,['decrypt']);
+      rawKey.fill(0);
+    }
     const plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},key,bytes.slice(12));
     stage = 'data';
     const stream = new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'));
@@ -76,7 +103,13 @@ async function unlock(raw) {
     maxDate = last(db.accounts.map(a => a.end));
     state = defaultState();
     render();
+    $('#access-status').textContent = '';
+    if (!saved && remember) {
+      try { await deviceKey('save',key); }
+      catch { $('#access-status').textContent = 'Браузер не сохранил вход. Открывайте отчёт через ярлык на рабочем столе.'; }
+    }
     $('#key').value = '';
+    $('#loading').hidden = true;
     $('#gate').hidden = true;
     $('#app').hidden = false;
     window.scrollTo(0,0);
@@ -110,10 +143,27 @@ if (window.opener && window.top === window) {
     if (e.source !== launcher || e.origin !== 'null' || e.data?.type !== 'flow:key' || typeof e.data.key !== 'string') return;
     window.removeEventListener('message', receive);
     window.opener = null;
-    unlock(e.data.key);
+    unlock(e.data.key, true);
   });
   launcher.postMessage({type:'flow:ready'},'*');
 }
+async function start() {
+  if (window.self !== window.top) {
+    $('#loading').textContent = 'Откройте отчёт в отдельной вкладке.';
+    return;
+  }
+  // The personal shortcut sends the key in a fragment, never in the HTTP request.
+  const token = /^#device=([\w-]{43})$/.exec(location.hash);
+  if (location.hash || location.search) history.replaceState(null,'',location.pathname);
+  if (token) return unlock(token[1],true);
+  const key = await deviceKey('read').catch(() => null);
+  if (busy || db) return;
+  if (key) return unlock(key);
+  $('#loading').hidden = true;
+  $('#gate').hidden = false;
+}
+start();
+window.addEventListener('pageshow', event => { if (event.persisted) start(); });
 window.addEventListener('pagehide', () => { $('#key').value=''; if (db) lock(); });
 function lock() {
   $('#dialog').close();
@@ -123,6 +173,7 @@ function lock() {
   chartPoints = [];
   $('#app').hidden = true;
   $('#gate').hidden = false;
+  $('#remember').checked = false;
   $('#key').type='password';
   $('#reveal').innerHTML=icon('eye');
   $('#reveal').setAttribute('aria-label','Показать ключ');
@@ -360,7 +411,7 @@ function help() {
     '<h3>Период и остатки</h3><p>Учитывается дата зачисления или списания банком, а не дата поручения. Суммы сверены по дням с выписками до копейки. Если даты начала различаются, начальный остаток — сумма первых доступных остатков каждой компании. Дни без выписки не считаются нулевыми.</p>'+
     '<h3>Переводы между счетами</h3><p>По умолчанию показаны банковские обороты. В сводке можно убрать обе стороны совпадающих переводов между загруженными счетами. Сверяем дату, номер, сумму и оба счёта. Если есть только одна сторона, она остаётся. Фильтр не меняет остатки.</p>'+
     '<h3>Расшифровка</h3><p>Нажмите на столбец графика, категорию или контрагента, чтобы увидеть платежи. Нажмите на платёж для просмотра реквизитов и полного назначения. Контрагенты сгруппированы по ИНН, а при его отсутствии — по названию. Категории определены автоматически, возможны ошибки.</p>'+
-    '<h3>Доступ</h3><p>Отчёт зашифрован. Ключ и открытые данные не записываются в хранилище сайта. Нажмите «Закрыть», когда закончите работу.</p>');
+    '<h3>Доступ</h3><p>При входе через личный ярлык или с галочкой «Запомнить вход» этот браузер открывает выписки автоматически. Ключ остаётся в браузере на этом устройстве. Чтобы забыть вход, нажмите «Выйти». Личный ярлык по-прежнему откроет отчёт.</p>');
 }
 function showTip(el) {
   const point=chartPoints[+el.dataset.point];
@@ -453,6 +504,10 @@ document.addEventListener('click',e=>{
       state=defaultState();
       return go(current,{from:minDate,to:maxDate});
     }
-    case 'lock': return lock();
+    case 'lock':
+      return deviceKey('remove').then(lock, () => {
+        lock();
+        $('#error').textContent='Не удалось удалить сохранённый вход. Чтобы выйти, очистите данные этого сайта в браузере.';
+      });
   }
 });
