@@ -603,3 +603,90 @@ nav button{flex:none}
   .cost-doc>b{grid-column:2;grid-row:2}
   .cost-head strong{font-size:1.25rem}
 }
+
+/* Annual reconciliation */
+.head nav{gap:clamp(13px,1.55vw,26px);min-width:0;overflow-x:auto;scrollbar-width:thin}
+.page-head:has(.yr-filters),.yr-filters,.yr-intro,.yr-head,.yr-pager,.yr-pager>div,.yr-tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.page-head:has(.yr-filters),.yr-intro,.yr-head,.yr-pager{justify-content:space-between}
+.page-head:has(.yr-filters){margin-bottom:12px}
+.annual{padding-bottom:32px}
+.yr-intro,.yr-note,.yr-pager,.yr-kpi>span{font-size:.9rem;line-height:1.55;color:var(--muted)}
+.yr-intro{gap:4px 16px;margin-bottom:16px}
+.yr-intro>span+span{color:#85531a}
+.yr-grid,.yr-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.yr-kpi{padding:18px 20px}
+.yr-kpi strong{display:block;font-size:clamp(1.18rem,1.72vw,1.68rem);line-height:1.34;letter-spacing:-.03em;white-space:nowrap;margin:5px 0}
+.yr-kpi small,.yr-kpi .text-btn{font-size:.84rem}
+.yr-kpi.yr-in strong{color:var(--green)}
+.yr-active{background:#e5f4ef;border-color:#b4dcd1}
+.annual>.yr-note{margin-top:12px;font-size:.86rem}
+.yr-tabs{gap:5px;margin:20px 0 12px}
+.yr-tabs button{font-weight:550;padding:9px 15px;border-radius:20px;font-size:.94rem;color:var(--muted)}
+.yr-tabs button:hover{background:#e6eeed}
+.yr-tabs button[aria-pressed=true]{color:white;background:#096f60}
+.yr-head,.yr-under{padding:18px 22px}
+.yr-head>div:first-child{flex:1 1 415px}
+.yr-head h2+.yr-note{margin-top:4px}
+.yr-tools,.yr-pager{padding-block:12px;border-top:1px solid var(--line)}
+.yr-tools>input,.yr-head>input{flex:1 1 260px;max-width:510px;border-radius:10px;padding:10px 12px;border:1px solid #cbd9dc;background:#fff}
+.yr-pager{padding-inline:22px}
+#yr-results{scroll-margin-top:94px}
+.yr-scroll{overflow:auto;max-width:100%;border-block:1px solid var(--line);overscroll-behavior-x:contain}
+.yr-table th,.yr-table td{padding:12px 16px;line-height:1.38;text-align:right}
+.yr-table td:first-child,.yr-table th:first-child{text-align:left;white-space:normal;min-width:155px;max-width:330px}
+.yr-table td>.text-btn,.yr-table small,.yr-modal,.yr-line{overflow-wrap:anywhere;white-space:normal}
+.yr-table td>.text-btn{text-align:left}
+.yr-table td small{max-width:360px}
+.yr-table tfoot td{color:#14483e;background:#edf7f4;font-weight:650}
+.yr-table tbody tr:hover{background:#f5faf9}
+.yr-under{padding-block:12px 18px}
+.yr-line{display:flex;align-items:baseline;justify-content:space-between;gap:8px 14px;padding-block:10px;font-size:.94rem;border-bottom:1px solid #e8edef}
+.yr-line>span{min-width:0}
+.yr-line>b{text-align:right}
+.yr-line:last-child{border-bottom:0}
+.yr-method{margin-top:18px}
+.yr-method .yr-note,.yr-basis .yr-note,.yr-basis details,.yr-modal details{margin-top:10px}
+.yr-badge{display:inline-block;font-size:.82rem;padding:4px 9px;border-radius:8px;background:#edf1f4;color:#40576c}
+.yr-review{background:#fff1dd;color:#80470c}
+.yr-income{background:#e5f5ee;color:#066750}
+.yr-expense{background:#fcece6;color:#994322}
+.yr-groups{padding-top:0}
+.yr-groups .yr-line{display:grid;gap:8px;border:0}
+.yr-none{padding:26px 20px;text-align:center}
+.yr-modal .yr-note{margin:8px 0}
+.yr-modal .yr-line>b{min-width:110px}
+@media(max-width:1180px){
+  .head{height:auto;flex-wrap:wrap;gap:0;padding-top:14px}.head nav{order:3;flex-basis:100%;height:52px;gap:20px}
+  .yr-grid,.yr-groups{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .yr-kpi strong{font-size:1.45rem}
+}
+@media(max-width:760px){
+  .yr-head,.yr-under,.yr-pager{padding-inline:15px}
+  .yr-grid,.yr-groups{gap:9px}
+  .yr-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%}
+  .yr-filters .select{min-width:0}
+  .yr-filters .select select{font-size:.9rem;padding-inline:10px 30px}
+  .yr-kpi{padding:12px}
+  .yr-kpi strong{font-size:clamp(.97rem,3.8vw,1.26rem)}
+  .yr-kpi>span,.yr-kpi small,.yr-kpi .text-btn,.yr-tabs button{font-size:.81rem}
+  .yr-tabs{margin-top:14px;gap:3px}
+  .yr-tabs button{padding:8px 10px}
+  .yr-line{font-size:.87rem;flex-wrap:wrap}
+  .yr-table,.yr-table :is(tbody,tfoot,tr){display:block;white-space:normal}
+  .yr-table thead{display:none}
+  .yr-table tr{border-top:1px solid var(--line);padding:10px 15px}
+  .yr-table tfoot tr{background:#edf7f4}
+  .yr-table td,.yr-table td:first-child{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;min-width:0;max-width:none;gap:2px 8px;padding:4px 0;font-size:.86rem;border:none;overflow-wrap:anywhere}
+  .yr-table td:before{content:attr(data-label);font-size:.79rem;color:var(--muted)}
+  .yr-table td:first-child{padding-bottom:8px;font-weight:600}
+  .yr-table td small{flex:1 1 100%;text-align:right}
+  .yr-table .text-btn{font-size:.88rem}
+  .yr-modal .yr-line>b{min-width:0}
+}
+@media(max-width:410px){
+  .yr-grid{grid-template-columns:1fr}
+  .yr-kpi{display:grid;grid-template-columns:1fr auto;align-items:center;gap:3px 6px}
+  .yr-kpi strong{margin:0;font-size:1rem}
+  .yr-kpi small{grid-column:1/-1;margin:0}
+  .yr-filters{grid-template-columns:1fr}
+}

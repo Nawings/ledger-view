@@ -1,4 +1,5 @@
 import { parseFiles, period, total, sumIn, sumOut, group, norm } from './ledger.mjs';
+import {renderYear} from './annual.mjs?v=10';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -46,9 +47,11 @@ const title = {overview:'Обзор счетов', operations:'Операции'
 let db, state, minDate, maxDate, busy = false;
 let chartPoints = [];
 const PAGE_SIZE = 25;
-const linkViews = ['payouts','articles','usn'];
+title.annual='Доходы и расходы · 2026';
+const linkViews = ['payouts','articles','usn','annual'];
 const linkedTab = () => linkViews.find(t=>t===new URLSearchParams(location.search).get('view'));
-const tabPath = tab => location.pathname+(linkViews.includes(tab)?'?view='+tab:'');
+const tabPath = tab => location.pathname+(linkViews.includes(tab)?'?view='+tab:'')+
+  (tab==='annual'&&new URLSearchParams(location.search).get('section')==='cost'?'&section=cost':'');
 const queryDefaults = () => ({direction:'all', category:'', party:'', search:'', page:0, sort:'date', desc:true, pairsOnly:false, channel:'all', matchStatus:'all', articleMode:'lines', usnDates:'all', usnGroup:'all', usnSplit:'market'});
 const defaultState = () => ({tab:'overview', account:'all', from:last([minDate,maxDate.slice(0,4)+'-01-01']), to:maxDate, external:false, breakdown:'out', ...queryDefaults()});
 
@@ -88,7 +91,7 @@ async function unlock(raw, remember = $('#remember').checked) {
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat?v=9',{credentials:'omit',cache:'no-store',redirect:'error'});
+    const result = await fetch('./report.dat?v=10',{credentials:'omit',cache:'no-store',redirect:'error'});
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
@@ -222,6 +225,7 @@ function render() {
   $$('[data-tab]').forEach(b=>b.setAttribute('aria-current', b.dataset.tab===state.tab ? 'page' : 'false'));
   revealActiveTab();
   const all = state.tab === 'files';
+  if(state.tab==='annual')return renderYear(db.articles?.annual,state,{esc,money,num,date,longMonths,select,icon,modal,downloadBook,showRow});
   if(state.tab==='articles'||state.tab==='usn') return renderArticles();
   $('#filters').innerHTML = all ? '' :
     select('account','Компания',[['all','Все компании'],...db.accounts.map(a=>[a.id,a.name])],state.account,'bank')+
