@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>Поток · Банковские выписки</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+  <div id="gate">
+    <main class="welcome">
+      <section class="signin">
+        <div class="brand"><img src="mark.svg" alt="" width="39" height="39">Поток</div>
+        <h1>Банковские выписки</h1>
+        <p>Введите ключ доступа или выберите файл ключа, чтобы открыть отчёт.</p>
+        <form id="unlock" autocomplete="off">
+          <label for="key">Ключ доступа</label>
+          <div class="key-field">
+            <input id="key" type="password" placeholder="Вставьте ключ" maxlength="160" autocapitalize="off" autocomplete="off" spellcheck="false">
+            <button type="button" class="icon" id="reveal" aria-label="Показать ключ" data-icon="eye"></button>
+          </div>
+          <div id="error" class="error" role="alert"></div>
+          <button class="primary" type="submit" id="enter">Открыть выписки</button>
+          <div class="or">или</div>
+          <button type="button" id="choose" class="outline"><span data-icon="folder"></span>Выбрать файл ключа</button>
+          <input type="file" id="keyfile" accept=".txt,text/plain" hidden>
+        </form>
+        <details><summary>Где найти ключ?</summary><p>Ключ хранится у владельца отчёта, отдельно от сайта. На исходном компьютере откройте «Загрузки» → «Поток — доступ» и выберите «Ключ.txt».</p></details>
+        <noscript>Для просмотра включите JavaScript в браузере.</noscript>
+      </section>
+      <aside class="art">
+        <img src="vault.svg" alt="" width="460" height="380">
+        <div class="art-text"><h2>Данные под защитой</h2><p>Выписки расшифровываются только в вашем браузере. Ключ не отправляется на сервер.</p></div>
+      </aside>
+    </main>
+  </div>
+  <div id="app" hidden>
+    <header>
+      <div class="shell head">
+        <div class="brand"><img src="mark.svg" alt="" width="35" height="35">Поток</div>
+        <nav aria-label="Разделы отчёта">
+          <button data-tab="overview">Обзор</button><button data-tab="operations">Операции</button><button data-tab="parties">Контрагенты</button><button data-tab="files">Выписки</button>
+        </nav>
+        <div class="actions"><button type="button" data-do="help" class="icon" aria-label="Как читать отчёт" title="Как читать отчёт" data-icon="help"></button><button class="outline" type="button" data-do="lock"><span data-icon="lock"></span>Закрыть</button></div>
+      </div>
+    </header>
+    <main class="shell">
+      <div class="page-head"><h1 id="page-title"></h1><div id="filters"></div></div>
+      <div id="coverage"></div>
+      <div id="content"></div>
+      <footer><span data-icon="shield"></span> Данные сверены с ежедневными остатками банка <button class="text-btn" data-do="help">Как читать отчёт</button></footer>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="modal-title"></dialog>
+  <div id="tip" role="tooltip" hidden></div>
+</body>
+</html>
