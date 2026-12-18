@@ -36,7 +36,11 @@ export function renderYear(data,state,ui){
  const months=longMonths.map((t,i)=>['2026-'+String(i+1).padStart(2,'0'),t]);
  const supplier=e(orgs[1]),company=y.company==='all'?'Все компании':e(orgs[+y.company]);
  const isTax=y.view==='tax',isPaid=y.view==='paid',full=y.mp==='all'&&y.ym==='all';
- const rates=taxes.filter(t=>y.company==='all'||+y.company===t.i);
+ const selected=t=>y.company==='all'||+y.company===t.i;
+ const draft=data.withBank.filter(selected);
+ const useBank=full&&y.includeBank!==false;
+ const rates=useBank?draft:taxes.filter(selected);
+ const bankLabel='Расходы по банковской выписке';
  const priceSource=y.company==='1'?'Закупочные цены из собственных ордеров.':'Себестоимость по ценам «'+supplier+'». Для других юрлиц это оценка, а не подтверждение расходов.';
  const taxMoney=value=>n(value/100)+' ₽';
  const match=(i,mp,ym)=>(y.company==='all'||+y.company===i)&&(y.mp==='all'||mp===y.mp)&&(y.ym==='all'||ym===y.ym);
@@ -51,7 +55,8 @@ export function renderYear(data,state,ui){
  const head=(title,text,controls='')=>'<div class="yr-head"><div><h2>'+title+'</h2>'+note(text)+'</div>'+controls+'</div>';
  const by=(a,g)=>total(a,t=>t[g]);
  const missing=qty(bs,'missing'),amt=qty(bs,'amount'),sold=qty(bs,'sold'),ret=qty(bs,'ret');
- const inc=by(bs,'income'),expense=by(bs,'expense'),remaining=inc-expense-amt;
+ const bankExpense=useBank?by(rates,'bankExpense'):0;
+ const inc=by(bs,'income'),expense=by(bs,'expense'),remaining=inc-expense-amt-bankExpense;
  const detail=(label,content)=>'<details><summary>'+label+'</summary>'+content+'</details>';
  const chip=(label,bucket)=>'<span class="yr-badge yr-'+bucket+'">'+label+'</span>';
  const findPay=id=>bank.find(p=>p.id===id);
@@ -80,19 +85,25 @@ export function renderYear(data,state,ui){
  kpi('Доход без НДС¹',m(inc),'До удержаний площадок','yr-in')+
  kpi('Расходы площадок',m(expense),'После скидок, без вычета НДС')+
  kpi('Себестоимость · '+company,m(amt),costButton(n(missing)+' строк без цены','missing')+' · '+costButton('Заказы'),'yr-active')+
- kpi('Остаток до УСН²',m(remaining),'По найденным ценам, не чистая прибыль')+'</div>';
- const estimate=full?'<div class="yr-estimate"><div><span>Предполагаемый УСН</span><strong>'+taxMoney(by(rates,'estimated'))+'</strong></div>'+
+ (full?kpi('База УСН²',m(by(rates,'base')),useBank?'С расходами по выписке':'Без расходов по выписке'):kpi('Остаток до УСН²',m(remaining),'Без годовых расходов по выписке'))+'</div>';
+ const bankPanel=full?'<div class="yr-draft card">'+
+  '<div>'+button('bank-detail',bankLabel)+minor('Предварительно · за весь период, без разбивки по месяцам и площадкам')+'</div>'+
+  '<strong>'+m(by(draft,'bankExpense'))+'</strong>'+
+  '<label><input id="annual-includeBank" type="checkbox" aria-label="Учитывать расходы по банковской выписке"'+(useBank?' checked':'')+'>'+(useBank?'Учтено в расходах':'Не учтено')+'</label></div>':'';
+ const estimate=full?'<div class="yr-estimate" aria-live="polite"><div><span>УСН до вычета авансов</span><strong>'+taxMoney(by(rates,'estimated'))+'</strong></div>'+
+  '<div><span>Минимальный налог · 1%</span><strong>'+taxMoney(by(rates,'minimum'))+'</strong></div>'+
+  '<div><span>Расходов до минимума</span><strong>'+m(by(rates,'gap'))+'</strong></div>'+
   '<div><span>Остаток после УСН</span><strong>'+m(by(rates,'after'))+'</strong></div>'+
-  (isTax?'<span>До вычета авансов</span>':button('view','Расчёт налога →','tax'))+'</div>':
-  '<div class="yr-estimate yr-partial">УСН считается по обеим площадкам за весь доступный период.'+button('view','Показать оценку УСН →','tax')+'</div>';
- const caveat=note('¹ НДС по реализации расчётный. ² '+priceSource+' Без пропущенных цен, прочих расходов и неподтверждённых статей. УСН до вычета авансов, не к доплате.');
+  (isTax?'':button('view','Расчёт налога →','tax'))+'</div>':
+  '<div class="yr-estimate yr-partial">УСН и расходы по выписке — только за весь период и обе площадки.'+button('view','Показать оценку УСН →','tax')+'</div>';
+ const caveat=note('¹ НДС по реализации расчётный. ² '+priceSource+' Без пропущенных цен, прочих расходов и неподтверждённых статей. УСН до вычета авансов, не к доплате.'+(full&&!useBank?' В Excel выписка включена по умолчанию. Чтобы исключить её, задайте 0 в ячейке G12 на листе «Оценка УСН».':''));
  const tabs='<div class="yr-tabs" aria-label="Годовой отчёт">'+vw.map(k=>'<button data-y="view" data-v="'+k+'" aria-pressed="'+(k===y.view)+'">'+paths[k]+'</button>').join('')+'</div>';
  const method=detail('Как посчитано и что ещё проверить',
  note('Для WB взяты пункты отчёта и отдельно выкупы с доставкой и возвратами. УПД подтверждают расходы, не увеличивая их второй раз. Недели на стыке месяцев целиком отнесены к месяцу окончания документа. Банк сгруппирован по фактической дате поступления.')+
  note('По Ozon за январь–ноябрь учтены суммы реализации, актов и других документов по реестрам. По декабрю — компоненты начислений до 17.12. Тарифы и баллы — пояснение к сумме после скидок. Выкупы, переводы третьим лицам и сами платежи показаны отдельно в реестре.')+
  note('НДС продавца по реализации: '+e(orgs[0])+' и '+supplier+' — 5%; '+e(orgs[2])+' — с 01.06.2026. Оценка 5/105 от суммы с налогом по периоду отчёта; по выкупам взяты суммы из уведомлений, включая строки с другими ставками. Проверьте ставки и возвраты на границе периодов. Вычета входного НДС нет. Штрафы включены в расходы.')+
  note('Для УСН 15% нужно отдельно проверить даты признания доходов, оплату поставщику, зачёты и спорные документы. Приходный ордер не подтверждает оплату. Прошлогодние документы и выплаты за декабрь 2025 года — в разделе «Статьи».'));
- root.innerHTML=(isPaid?'':banner+cards+estimate+caveat)+tabs+'<div class="card yr-body" id="yr-body"></div>'+(isPaid?'':'<div class="yr-method">'+method+'</div>');
+ root.innerHTML=(isPaid?'':banner+cards+bankPanel+estimate+caveat)+tabs+'<div class="card yr-body" id="yr-body"></div>'+(isPaid?'':'<div class="yr-method">'+method+'</div>');
  const body=el('yr-body');
  const subhead=(title,text,extra='')=>head(title,text,extra)+'<div id="yr-results"></div>';
  const search=placeholder=>'<input type="search" id="yr-search" autocomplete="off" placeholder="'+e(placeholder)+'" aria-label="'+e(placeholder)+'" value="'+e(y.q)+'">';
@@ -101,33 +112,46 @@ export function renderYear(data,state,ui){
   const row=(name,a,p)=>[name,m(by(a,'income')),m(by(a,'expense')),m(qty(a,'amount')),m(by(a,'income')-by(a,'expense')-qty(a,'amount')),m(total(a)),m(total(p))];
   const rows=y.ym==='all'?months.map(([key,label])=>row(button('month',label,key)+(key==='2026-12'?minor('Неполный месяц'):''),bs.filter(t=>t.ym===key),ps.filter(t=>t.ym===key))):
     [...new Set(bs.map(t=>t.mp))].map(mp=>row(mp,bs.filter(b=>b.mp===mp),ps.filter(t=>t.mp===mp)));
-  if(y.ym!=='all')cols[0]='Площадка';
-  body.innerHTML=head('Начисления и поступления','К расчётам = доход − расходы площадок + нейтральные суммы + статьи на проверке. Себестоимость уменьшает остаток, но не выплату.',y.ym==='all'?button('view','Разобрать платежи →','bank'):button('month','Все месяцы','all'))+
-   table(cols,rows,row('Итого',bs,ps))+'<div class="yr-under">'+
-   line('Ни то ни другое · в том числе НДС продавца',m(by(bs,'neither')))+line('На проверке · со знаком',m(by(bs,'review')))+
-   line('В банк за декабрь 2025 · не прибавлено к доходам 2026',m(by(ps,'prior')))+
-   line('Продано / возвращено',n(sold)+' / '+n(ret)+' шт.')+line('Без цены · продажи / возвраты',costButton(n(qty(bs,'missingSold'))+' / '+n(qty(bs,'missingRet'))+' шт.','missing'))+
-   (y.company==='all'?'<h3>По компаниям</h3>'+table(['Компания',...cols.slice(1)],orgs.map((o,i)=>row(button('company',e(o),i),bs.filter(t=>t.i===i),ps.filter(t=>t.i===i)))):'')+
-   '</div>';
+   if(y.ym!=='all')cols[0]='Площадка';
+   if(full)cols[4]='До расходов по выписке';
+   body.innerHTML=head('Начисления и поступления','К расчётам = доход − расходы площадок + нейтральные суммы + статьи на проверке. Себестоимость и расходы по выписке не меняют выплату площадки.',y.ym==='all'?button('view','Разобрать платежи →','bank'):button('month','Все месяцы','all'))+
+    table(cols,rows,row('Итого',bs,ps))+'<div class="yr-under">'+
+    (full?line(button('bank-detail',bankLabel)+minor('За год · без разбивки по месяцам'),useBank?m(-bankExpense):'Не учтено')+
+     line('Остаток до УСН',m(remaining)):'')+
+    line('Ни то ни другое · в том числе НДС продавца',m(by(bs,'neither')))+line('На проверке · со знаком',m(by(bs,'review')))+
+    line('В банк за декабрь 2025 · не прибавлено к доходам 2026',m(by(ps,'prior')))+
+    line('Продано / возвращено',n(sold)+' / '+n(ret)+' шт.')+line('Без цены · продажи / возвраты',costButton(n(qty(bs,'missingSold'))+' / '+n(qty(bs,'missingRet'))+' шт.','missing'))+
+    (y.company==='all'?'<h3>По компаниям</h3>'+(full?
+     table(['Компания','Доход','Расходы площадок','Себестоимость','По выписке','Остаток до УСН','К расчётам','Банк'],rates.map(t=>[button('company',e(t.company),t.i),m(t.income),m(t.expense),m(t.cogs),m(t.bankExpense),m(t.result),m(total(bs.filter(b=>b.i===t.i))),m(total(ps.filter(p=>p.i===t.i)))])):
+     table(['Компания',...cols.slice(1)],orgs.map((o,i)=>row(button('company',e(o),i),bs.filter(t=>t.i===i),ps.filter(t=>t.i===i))))):'')+
+    '</div>';
+ }
+ function bankDetail(){
+  modal(bankLabel,'<div class="yr-modal">'+note('Предварительные суммы за 2026 год по вашим расчётам, без привязки к конкретным списаниям.')+
+   draft.map(t=>line(e(t.company),m(t.bankExpense))).join('')+
+   line('Учтено в расходах',m(bankExpense))+
+   note('Суммы уменьшают годовой результат и базу УСН, но не меняют начисления и выплаты WB и Ozon. Перед учётом проверьте документы и исключите пересечения с себестоимостью и услугами площадок.')+'</div>');
  }
  function taxView(){
-  const amounts=['base','standard','minimum','estimated','after'];
+  const amounts=['base','standard','minimum','estimated','gap','saving'];
   const calc=(name,rows)=>[name,...amounts.map(k=>{
    const value=by(rows,k);
    if(k==='estimated')return '<strong class="green">'+taxMoney(value)+'</strong>';
-   return ['base','after'].includes(k)?m(value):taxMoney(value);
+   return ['base','gap'].includes(k)?m(value):taxMoney(value);
   })];
-  const base=(name,rows)=>[name,m(by(rows,'income')),m(by(rows,'expense')),m(by(rows,'cogs')),n(by(rows,'missing')),m(by(rows,'result'))];
+  const base=(name,rows)=>[name,...['income','expense','cogs','bankExpense','result','after'].map(k=>m(by(rows,k)))];
   const multiple=rates.length>1;
-  body.innerHTML=head('Предполагаемый УСН · 2026','Сравниваем 15% от положительной базы и 1% от дохода каждого юрлица. Берём большую сумму и округляем до рублей. Декабрь ещё не закрыт.',
+  body.innerHTML=head('УСН за 2026 год · предварительно','Для каждой компании берём большую сумму: 15% от положительной базы или 1% от дохода без НДС. Это начисление за неполный год, не задолженность.',
     multiple?'':button('company-tax','Сравнить три компании','all'))+
-   table(['Компания','База УСН','15% от базы','Минимум 1%','Оценка УСН','После УСН'],
+   table(['Компания','База УСН','15% от базы','Минимум 1%','Начислено УСН','Расходов до минимума','Снижение налога¹'],
      rates.map(t=>calc(button('company-tax',e(t.company),t.i),[t])),multiple?calc('Итого',rates):'','yr-usn')+
-   head('Из чего сложилась база','Доход без НДС минус расходы площадок и себестоимость по найденным ценам. Выберите компанию, чтобы проверить заказы и накладные.')+
-   table(['Компания','Доход без НДС','Расходы площадок','Себестоимость','Без цены, строк','До УСН'],
-     rates.map(t=>base(button('company-cost',e(t.company),t.i),[t])),multiple?base('Итого',rates):'')+
+   '<div class="yr-under">'+note('«Расходов до минимума» — сколько дополнительных подтверждённых расходов при том же доходе снизит 15% от базы до 1% от дохода. Порог рассчитан до округления налога, с точностью до копейки.')+
+   note('¹ Снижение налога — разница между начислением и минимумом, а не сумма расходов. Расходы одной компании не уменьшают налог другой.')+'</div>'+
+   head('Из чего сложилась база','Доход без НДС минус расходы площадок, себестоимость и учтённые расходы по выписке. Выберите компанию, чтобы проверить заказы и накладные.')+
+   table(['Компания','Доход без НДС','Расходы площадок','Себестоимость','По выписке','До УСН','После УСН'],
+     rates.map(t=>base(button('company-cost',e(t.company),t.i),[t])),multiple?base('Итого',rates):'','yr-base')+
    '<div class="yr-under">'+
-    note('Это оценка начисления по маркетплейсам, а не сумма к доплате. Авансы по УСН не вычтены. НДС продавца уже исключён из дохода. Минимальный налог сравнивается по итогам года, не по месяцам и не по отдельным площадкам.')+
+    note('Расходы по выписке предварительные. До подтверждения проверьте, не учтены ли те же суммы в себестоимости и расходах площадок. В Excel их можно отключить на листе «Оценка УСН» в ячейке G12.')+
     note('Цены взяты из ордеров «'+supplier+'». Для подтверждения расходов нужны собственные документы каждой компании и оплата поставщику. Не учтены суммы без цен, прочие расходы бизнеса и статьи на проверке.')+
     '</div>';
  }
@@ -235,7 +259,12 @@ export function renderYear(data,state,ui){
    const tariff=y.view==='tariff';
    const all=bs.flatMap(b=>(tariff?b.tariff||[]:b.items).map(t=>({...t,b}))).filter(t=>(y.group==='all'||t.group===y.group)&&has([t.name,t.b.doc,t.src,t.code]));
    const a=[...Map.groupBy(all,t=>t.b.mp+'|'+t.group+'|'+t.name).values()].sort((a,b)=>a[0].group.localeCompare(b[0].group)||Math.abs(total(b))-Math.abs(total(a)));
-   page(a,['Статья','Группа','Канал','Оснований','В расчёты ±'],(v,j)=>[button('article',e(v[0].name),j),chip(names[v[0].group],v[0].group),v[0].b.mp,v.length,m(total(v))],' · '+m(total(all)));
+    const includeDraft=!tariff&&useBank&&(y.group==='all'||y.group==='expense')&&has([bankLabel,'Банк','Предварительно']);
+    if(includeDraft)a.unshift(draft.map(t=>({name:bankLabel,group:'expense',amount:-t.bankExpense,draft:true})));
+    page(a,['Статья','Группа','Канал','Оснований','Сумма ±'],(v,j)=>v[0].draft?
+      [button('bank-detail',bankLabel)+minor('Предварительно · за год'),chip(names.expense,'expense'),'Банк','Оценка',m(total(v))]:
+      [button('article',e(v[0].name),j),chip(names[v[0].group],v[0].group),v[0].b.mp,v.length,m(total(v))],
+      ' · '+m(total(all)-(includeDraft?bankExpense:0)));
   }
  }
  function article(a){
@@ -247,6 +276,7 @@ export function renderYear(data,state,ui){
  function action(ev){
   const target=ev.target.closest('[data-y]');if(!target)return;
   const {y:act,v}=target.dataset;
+  if(act==='bank-detail')return bankDetail();
   if(act==='book')return downloadBook(data);
   if(act==='csv')return csv();
   if(act==='payment'){el('dialog').close();return showRow(v)}
@@ -269,7 +299,11 @@ export function renderYear(data,state,ui){
  }
  function change(ev){
   if(!ev.target.id.startsWith('annual-'))return;
-  const k=ev.target.id.slice(7);if(['company','mp','ym'].includes(k))reset();
+  const k=ev.target.id.slice(7);
+  if(k==='includeBank'){
+   y.includeBank=ev.target.checked;next();el('annual-includeBank')?.focus({preventScroll:true});return;
+  }
+  if(['company','mp','ym'].includes(k))reset();
   y[k]=ev.target.value;y.page=0;next();
  }
  controls.onclick=root.onclick=action;controls.onchange=root.onchange=change;
@@ -286,8 +320,8 @@ export function renderYear(data,state,ui){
  }
  if(['items','tariff'].includes(y.view)){
   const tariff=y.view==='tariff';
-  body.innerHTML=head(tariff?'Начисления Ozon до скидок':'Доход, расход и прочие статьи',tariff?'Справочный разрез, не дополнительный расход. Фактическая сумма после скидок — в документах Ozon.':'Расходы и возвраты показаны со знаком минус. Нажмите статью, чтобы перейти к источнику. Себестоимость показана отдельно.')+
-   (tariff?'':'<div class="yr-under yr-groups">'+Object.keys(names).map(g=>line(chip(names[g],g),m(by(bs,g)))).join('')+'</div>')+
+  body.innerHTML=head(tariff?'Начисления Ozon до скидок':'Доход, расход и прочие статьи',tariff?'Справочный разрез, не дополнительный расход. Фактическая сумма после скидок — в документах Ozon.':'Расходы и возвраты показаны со знаком минус. Нажмите статью, чтобы перейти к источнику. Себестоимость показана отдельно.'+(useBank?' В расходах учтена предварительная сумма по выписке.':''))+
+   (tariff?'':'<div class="yr-under yr-groups">'+Object.keys(names).map(g=>line(chip(names[g],g),m(by(bs,g)+(g==='expense'?bankExpense:0)))).join('')+'</div>')+
    '<div class="yr-head yr-tools">'+search('Статья, код или документ')+pick('group','Все группы',Object.entries(names))+'</div><div id="yr-results"></div>';
  }
  if(!isTax&&!isPaid&&y.view!=='summary')results();
