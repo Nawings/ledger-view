@@ -567,6 +567,12 @@ nav button{flex:none}
 .cost-meta b{color:var(--ink);margin-left:4px;font-weight:600}
 .cost-meta button{color:#8c4e07;margin-left:auto}
 .cost-caveat{font-size:.88rem;color:#475c67;line-height:1.55;margin:12px 0}
+.cost-result{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;background:var(--soft);border-radius:10px;padding:12px 14px;font-size:.94rem;line-height:1.45}
+.cost-result small{display:block;color:#435d64;margin-top:3px;font-size:.86rem}
+.cost-result strong{font-size:1.15rem;font-variant-numeric:tabular-nums;color:var(--green)}
+.cost-result .negative{color:#a63629}
+.cost-search{margin:12px 0}
+.goods-card .text-btn{max-width:100%;text-align:left;white-space:normal;line-height:1.45}
 .goods-expand{border-top:1px solid var(--line);padding-top:12px}
 .goods-expand summary,.oz-proof summary{width:100%;overflow-wrap:anywhere;line-height:1.5}
 .cost-company{margin-top:9px}

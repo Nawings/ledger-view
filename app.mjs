@@ -88,7 +88,7 @@ async function unlock(raw, remember = $('#remember').checked) {
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat?v=7',{credentials:'omit',cache:'no-store',redirect:'error'});
+    const result = await fetch('./report.dat?v=8',{credentials:'omit',cache:'no-store',redirect:'error'});
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
@@ -738,8 +738,8 @@ function costTotals(lines) {
   const sold=total(lines,'sold'),returned=total(lines,'returned');
   const priced=lines.filter(t=>t.cost!==null);
   const known=total(priced,'sold')-total(priced,'returned');
-  const invoice=total(priced,'cost'),estimate=total(lines,'estimate');
-  return {sold,returned,net:sold-returned,missing:sold-returned-known,cost:money(estimate),invoice:money(invoice),proxy:money(estimate-invoice)};
+  const listed=total(priced,'cost'),estimate=total(lines,'estimate');
+  return {sold,returned,net:sold-returned,missing:sold-returned-known,estimate,cost:money(estimate),listed:money(listed),proxy:money(estimate-listed)};
 }
 const goodsButton=(docs,text,missing=false)=>'<button class="text-btn" data-goods="'+docs.map(t=>t.n).join(',')+'" data-missing="'+(+missing)+'">'+text+icon('next')+'</button>';
 function costLink(id,doc) {
@@ -749,7 +749,7 @@ function costLink(id,doc) {
   if(!docs.length)return '';
   const t=costTotals(data.goods.filter(g=>docs.some(d=>d.n===g.n)));
   return '<div class="cost-link">'+goodsButton(docs,'Себестоимость · оценка '+t.cost)+
-    '<small>Декабрь: '+num(t.net)+' шт.'+(t.missing?' · из них по справочнику '+num(t.missing)+' шт.':'')+' · вне выплаты</small></div>';
+    '<small>Декабрь: '+num(t.net)+' шт.'+(t.missing?' · из них вне прайса '+num(t.missing)+' шт.':'')+' · вне выплаты</small></div>';
 }
 function costPanel(scope) {
   const data=db.articles.costs;
@@ -760,54 +760,66 @@ function costPanel(scope) {
   const byDoc=group(data.goods,t=>t.n);
   const rows=list=>list.flatMap(d=>byDoc.get(d.n));
   const all=costTotals(rows(docs));
+  const payout=total(scope.items,'amount'),balance=payout-all.estimate;
+  const {tariff}=data;
   const companyRows=[...group(docs,d=>d.company+' · '+d.market)].map(([name,list])=>{
     const t=costTotals(rows(list));
-    return '<details class="cost-company"><summary><b>'+esc(name)+'</b><span>'+num(t.net)+' шт.'+(t.missing?' · по ERP '+num(t.missing):'')+'</span><strong>'+t.cost+'</strong></summary>'+
+    return '<details class="cost-company"><summary><b>'+esc(name)+'</b><span>'+num(t.net)+' шт.'+(t.missing?' · вне прайса '+num(t.missing):'')+'</span><strong>'+t.cost+'</strong></summary>'+
       list.map(d=>{
         const v=costTotals(byDoc.get(d.n));
         return '<div class="cost-doc"><div>'+goodsButton([d],esc(d.kind)+' № '+esc(d.doc))+
           '<small>'+range(d.from,d.to)+' · платёж № '+esc(d.order)+(d.sales?' · реализация № '+esc(d.sales):'')+'</small></div><span>'+
-          num(v.sold)+' − '+num(v.returned)+' шт.'+(v.missing?'<small>По ERP: '+num(v.missing)+' шт.</small>':'')+'</span><b>'+v.cost+'</b></div>';
+          num(v.sold)+' − '+num(v.returned)+' шт.'+(v.missing?'<small>Вне прайса: '+num(v.missing)+' шт.</small>':'')+'</span><b>'+v.cost+'</b></div>';
       }).join('')+'</details>';
   }).join('');
   return '<section class="card goods-card"><div class="cost-head"><div><h2>Себестоимость товаров · оценка</h2><p class="note">Продано '+num(all.sold)+' − возвраты '+num(all.returned)+' = '+num(all.net)+' шт.</p></div>'+
     '<strong id="cost-total">'+all.cost+'</strong></div>'+
-    '<div class="cost-meta"><span>По накладным 2026 года · '+num(all.net-all.missing)+' шт. <b>'+all.invoice+'</b></span>'+
-    (all.missing?goodsButton(docs,'По справочнику ERP · '+num(all.missing)+' шт. · '+all.proxy,true):'')+'</div>'+
-    '<p class="cost-caveat">Берём первую закупочную цену с НДС по каждой компании, а если её нет — цену из общего справочника. Накладные на партии 2025 года и их оплата не подтверждены. Оценка показана отдельно от удержаний площадок и не меняет сумму выплаты.</p>'+
+    '<div class="cost-meta"><span>Прайс от '+date(tariff.date)+' · '+num(all.net-all.missing)+' шт. <b>'+all.listed+'</b></span>'+
+    (all.missing?goodsButton(docs,'Вне прайса · '+num(all.missing)+' шт. · '+all.proxy,true):'')+'</div>'+
+    '<p class="cost-caveat">Отпускная цена с НДС (столбец G) минус '+tariff.discount+'%. Для наборов складываем цены компонентов.'+
+    (all.missing?' Вне прайса — накладные 2026 года или справочник ERP без дополнительной скидки.':'')+' Прайс не подтверждает оплату поставщику.</p>'+
+    '<div class="cost-result"><div><b>Остаток до налогов и собственных расходов</b><small>Декабрь в выплатах '+money(payout)+' − товары '+all.cost+'</small></div>'+
+    '<strong id="cost-balance" class="'+(balance<0?'negative':'positive')+'">'+money(balance)+'</strong></div>'+
+    '<div class="cost-search">'+goodsButton(docs,'Найти товар и проверить цену')+'</div>'+
     '<details class="goods-expand"><summary>По компаниям, отчётам и артикулам</summary>'+companyRows+'</details></section>';
 }
+function costSource(b,discount) {
+  if(b.row)return 'Арт. производителя '+esc(b.vendor)+' · G'+b.row+': '+money(b.list)+' − '+discount+'% = '+money(b.price);
+  const source=b.docs?'накладная № '+esc(b.docs.join(', '))+' от '+date(b.date):'справочник ERP';
+  return esc(b.key)+(b.vendor?' · арт. '+esc(b.vendor):'')+' · вне прайса · '+source+' · '+money(b.price??b.estimate);
+}
 function showGoods(indices,onlyMissing) {
-  const {docs,prices,goods}=db.articles.costs;
+  const {docs,prices,goods,tariff}=db.articles.costs;
   const list=goods.filter(t=>indices.includes(t.n)&&(!onlyMissing||t.cost===null))
-    .sort((a,b)=>(b.cost===null)-(a.cost===null)||b.cost-a.cost);
+    .sort((a,b)=>b.estimate-a.estimate);
   const d=docs[indices[0]],v=costTotals(list);
-  modal(onlyMissing?'Оценка по справочнику ERP':'Себестоимость · оценка',
+  modal(onlyMissing?'Товары вне прайса':'Себестоимость · оценка',
     (indices.length===1?'<p class="note">'+esc(d.company)+' · '+esc(d.kind)+' № '+esc(d.doc)+'<br>'+range(d.from,d.to)+
       ' · платёж № '+esc(d.order)+(d.sales?'<br>Отчёт о реализации Ozon № '+esc(d.sales):'')+'</p>':'')+
     '<div class="tax-explainer"><b>'+num(v.net)+' шт. · '+v.cost+'</b><p>'+
-    (onlyMissing?'Для товара или компонента набора нет накладной этой компании. Взята справочная цена ERP, а не цена подтверждённой закупки.':
-     'Цена × (продажи − возвраты). По накладным 2026 года: '+v.invoice+'. По общему справочнику: '+v.proxy+'. Это оценка, не сумма для КУДиР.')+'</p></div>'+
-    '<label class="goods-find">Поиск по артикулу, товару или SKU<input type="search" id="goods-search" placeholder="Например, артикул" autocomplete="off"></label>'+
+    (onlyMissing?'В прайсе от '+date(tariff.date)+' нет этих позиций. Использованы цены из накладных 2026 года или справочника ERP без дополнительной скидки.':
+     'Прайс '+date(tariff.date)+', отпускная с НДС минус '+tariff.discount+'%: '+v.listed+'. Вне прайса: '+v.proxy+'. Адрес G указывает ячейку прайса. Наборы разобраны по компонентам.')+'</p></div>'+
+    '<label class="goods-find">Поиск по товару, артикулу продавца или производителя, SKU<input type="search" id="goods-search" placeholder="Введите артикул или название" autocomplete="off"></label>'+
     '<section class="reconciliation" id="goods-list"></section>');
-  const renderList=()=>{
+  const renderList=(limit=100)=>{
     const query=$('#goods-search').value.toLowerCase().trim();
     const matches=list.filter(g=>{
       const p=prices[g.ref];
-      return [p.article,g.title,g.sku,p.company,docs[g.n].doc,...p.breakdown.map(b=>b.key)].join(' ').toLowerCase().includes(query);
+      return !query||[p.article,g.title,g.sku,p.company,docs[g.n].doc,...p.breakdown.flatMap(b=>[b.key,b.vendor,b.row?'G'+b.row:''])].join(' ').toLowerCase().includes(query);
     });
     const m=costTotals(matches);
     $('#goods-list').innerHTML=matches.length?'<b>Найдено: '+num(m.net)+' шт. · '+m.cost+'</b>'+
-      matches.map(g=>{
+      matches.slice(0,limit).map(g=>{
         const p=prices[g.ref],doc=docs[g.n];
         return '<article class="evidence"><div><b>'+esc(p.article)+'</b><strong>'+money(g.estimate)+'</strong></div>'+
-          (onlyMissing?'<small>'+esc(doc.company)+' · '+esc(doc.kind)+' № '+esc(doc.doc)+' · платёж № '+esc(doc.order)+'</small>':'')+
+          (indices.length>1?'<small>'+esc(doc.company)+' · '+esc(doc.kind)+' № '+esc(doc.doc)+' · платёж № '+esc(doc.order)+'</small>':'')+
           '<small>'+esc(g.title)+' · '+(doc.market==='WB'?'Код WB':'SKU Ozon')+' '+esc(g.sku)+'</small>'+
           '<small>Продано: '+num(g.sold)+' · Возвраты: '+num(g.returned)+' · Цена за шт.: '+money(p.estimate)+'</small>'+
-          p.breakdown.map(b=>'<small>'+esc(b.key)+' · '+(b.price?money(b.price)+' · накладная № '+esc(b.docs.join(', '))+' от '+date(b.date):money(b.estimate)+' · ERP: '+({invoice:'общая цена закупки',legacy:'архивная цена',price:'прайс поставщика'})[b.source])+'</small>').join('')+'</article>';
-      }).join(''):'По запросу ничего не найдено.';
+          p.breakdown.map(b=>'<small>'+costSource(b,tariff.discount)+'</small>').join('')+'</article>';
+      }).join('')+(matches.length>limit?'<button type="button" class="text-btn" id="more-goods">Показать ещё · '+num(limit)+' из '+num(matches.length)+' строк</button>':''):'По запросу ничего не найдено.';
+    $('#more-goods')?.addEventListener('click',()=>renderList(limit+100));
   };
-  $('#goods-search').addEventListener('input',renderList);
+  $('#goods-search').addEventListener('input',()=>renderList());
   renderList();
   $('#dialog').scrollTop=0;
 }
