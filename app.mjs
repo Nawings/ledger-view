@@ -42,14 +42,14 @@ const short = name => name.replace(/^ООО /,'').replace(/[«»]/g,'');
 const range = (a,b) => date(a) + ' — ' + date(b);
 const first = list => [...list].sort()[0];
 const last = list => [...list].sort().at(-1);
-const title = {overview:'Обзор счетов', operations:'Операции', payouts:'Выплаты WB и Ozon', articles:'Статьи выплат 2026 года', parties:'Контрагенты', files:'Исходные выписки'};
+const title = {overview:'Обзор счетов', operations:'Операции', payouts:'Выплаты WB и Ozon', articles:'Статьи выплат 2026 года', usn:'Сводная УСН 15%', parties:'Контрагенты', files:'Исходные выписки'};
 let db, state, minDate, maxDate, busy = false;
 let chartPoints = [];
 const PAGE_SIZE = 25;
-const linkViews = ['payouts','articles'];
+const linkViews = ['payouts','articles','usn'];
 const linkedTab = () => linkViews.find(t=>t===new URLSearchParams(location.search).get('view'));
 const tabPath = tab => location.pathname+(linkViews.includes(tab)?'?view='+tab:'');
-const queryDefaults = () => ({direction:'all', category:'', party:'', search:'', page:0, sort:'date', desc:true, pairsOnly:false, channel:'all', matchStatus:'all', articleMode:'lines'});
+const queryDefaults = () => ({direction:'all', category:'', party:'', search:'', page:0, sort:'date', desc:true, pairsOnly:false, channel:'all', matchStatus:'all', articleMode:'lines', usnDates:'all', usnGroup:'all', usnSplit:'market'});
 const defaultState = () => ({tab:'overview', account:'all', from:last([minDate,maxDate.slice(0,4)+'-01-01']), to:maxDate, external:false, breakdown:'out', ...queryDefaults()});
 
 // Store a non-exportable decryption key only in the selected browser profile.
@@ -88,7 +88,7 @@ async function unlock(raw, remember = $('#remember').checked) {
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat?v=5',{credentials:'omit',cache:'no-store',redirect:'error'});
+    const result = await fetch('./report.dat?v=6',{credentials:'omit',cache:'no-store',redirect:'error'});
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
@@ -126,6 +126,7 @@ async function unlock(raw, remember = $('#remember').checked) {
     $('#loading').hidden = true;
     $('#gate').hidden = true;
     $('#app').hidden = false;
+    revealActiveTab();
     window.scrollTo(0,0);
   } catch {
     db = null;
@@ -207,13 +208,21 @@ function select(id, label, options, value, glyph='') {
     options.map(([v,n])=>'<option value="'+esc(v)+'" '+(String(v)===value?'selected':'')+'>'+esc(n)+'</option>').join('')+
     '</select>'+icon('down')+'</label>';
 }
+function revealActiveTab() {
+  const active=$('nav [aria-current="page"]');
+  if(!active)return;
+  const nav=active.parentElement;
+  const box=active.getBoundingClientRect(),bounds=nav.getBoundingClientRect();
+  if(box.left<bounds.left||box.right>bounds.right)nav.scrollLeft+=box.left-bounds.left-(nav.clientWidth-box.width)/2;
+}
 function render() {
   hideTip();
   $('#dialog').close();
   $('#page-title').textContent = title[state.tab];
   $$('[data-tab]').forEach(b=>b.setAttribute('aria-current', b.dataset.tab===state.tab ? 'page' : 'false'));
+  revealActiveTab();
   const all = state.tab === 'files';
-  if(state.tab==='articles') return renderArticles();
+  if(state.tab==='articles'||state.tab==='usn') return renderArticles();
   $('#filters').innerHTML = all ? '' :
     select('account','Компания',[['all','Все компании'],...db.accounts.map(a=>[a.id,a.name])],state.account,'bank')+
     '<button class="outline" data-do="dates">'+icon('calendar')+range(state.from,state.to)+icon('down')+'</button>';
@@ -233,7 +242,9 @@ function render() {
   }
 }
 function go(tab, extra={}) {
-  Object.assign(state, queryDefaults(), {tab,sort:tab==='parties'?'turnover':'date'},extra);
+  const keepMarket=['articles','usn'].includes(tab)&&['articles','usn'].includes(state.tab);
+  const channel=keepMarket?state.channel:'all';
+  Object.assign(state, queryDefaults(), {tab,channel,sort:tab==='parties'?'turnover':'date'},extra);
   if (location.pathname+location.search!==tabPath(tab)) history.replaceState(null,'',tabPath(tab));
   render();
   window.scrollTo(0,0);
@@ -566,7 +577,9 @@ function articleScope() {
     (state.channel==='all'||state.channel===p.market.toLowerCase()));
   const ids=new Set(report.map(p=>p.id));
   const orgs=b.orgs.filter(c=>report.some(p=>p.company===c));
-  return {report,orgs,items:b.items.filter(t=>ids.has(t.id)),financial:b.financial.filter(t=>ids.has(t.id))};
+  const items=b.items.filter(t=>ids.has(t.id)&&
+    (state.tab!=='usn'||state.usnDates==='all'||dated2025(t)===(state.usnDates==='prior')));
+  return {report,orgs,items,financial:b.financial.filter(t=>ids.has(t.id))};
 }
 const dated2025=t=>t.issued.startsWith('2025-');
 const amtCell=(n,style='')=>'<td class="'+style+'">'+(n===null?'—':money(n))+'</td>';
@@ -592,10 +605,10 @@ function articleMatrix({items,orgs}) {
     db.articles.categories.forEach((c,j)=>{
       if(c.market!==market)return;
       const a=lines.filter(t=>t.article===c.name);
-      if(a.length)body+='<tr><th scope="row"><button class="article-link" data-article="'+j+'">'+esc(c.name)+icon('next')+'</button></th>'+cells(a)+'</tr>';
+      if(a.length)body+='<tr><th scope="row"><button class="article-link" data-article="'+j+'"><span>'+esc(c.name)+taxBadge(c.tax)+'</span>'+icon('next')+'</button></th>'+cells(a)+'</tr>';
     });
   }
-  return articleTable('Статьи начислений и удержаний',['Статья','Документы 2025',...(split?orgs:[]),'Декабрь в счетах 2026','Весь декабрь'],body);
+  return articleTable('Статьи начислений и удержаний',['Статья · учёт по УСН','Документы 2025',...(split?orgs:[]),'Декабрь в счетах 2026','Весь декабрь'],body);
 }
 function statementLines(items) {
   return [...group(items,t=>t.id+':'+t.doc).values()]
@@ -621,7 +634,10 @@ function documentMatrix({items}) {
   return articleTable('Расчёт по документам',['Документ','Период','К выплате за декабрь','Начисления','Вычеты','Платёж'],body);
 }
 function postingList(a) {
-  return '<dl>'+a.map(t=>'<div><dt>'+esc(t.article)+'<small>'+postingNote(t)+'</small></dt><dd>'+money(t.amount)+'</dd></div>').join('')+'</dl>';
+  return '<dl>'+a.map(t=>{
+    const tax=db.articles.categories.find(c=>c.market===t.market&&c.name===t.article)?.tax;
+    return '<div><dt>'+esc(t.article)+taxBadge(tax)+'<small>'+postingNote(t)+'</small></dt><dd>'+money(t.amount)+'</dd></div>';
+  }).join('')+'</dl>';
 }
 function showStatement(i) {
   const a=statementLines(articleScope().items)[i],t=a[0];
@@ -657,20 +673,115 @@ function wbMatrix({financial,orgs}) {
     '<p class="note">Здесь WB показывает ту же выплату иначе. Расходы уже учтены в основной таблице. Повторно вычитать их не нужно.</p>'+
     articleTable('Финансовые отчёты WB',['Статья WB','Итого',...(orgs.length>1?orgs:[])],body)+'</details>';
 }
+const taxGroups=[
+  ['income','Доходы','Продажи и компенсации за вычетом возвратов'],
+  ['expense','Расходы','Комиссии и услуги за вычетом возврата комиссии'],
+  ['neither','Ни доход, ни расход','Без отдельной записи в доходы или расходы'],
+  ['review','Проверить','Нужны данные о НДС, зачёте или основании удержания']
+];
+function taxBadge(tax) {
+  if(!tax)return '';
+  const label=tax.label==='Входной НДС'?'Проверить НДС':tax.label;
+  return '<span class="tax-tag tax-'+esc(tax.bucket)+'">'+esc(label)+'</span>';
+}
+function taxRows(items) {
+  const sources=group(items,t=>t.market+'/'+t.article);
+  return db.articles.categories.flatMap((c,index)=>{
+    const lines=sources.get(c.market+'/'+c.name);
+    return lines?[{...c,index,lines,amount:total(lines,'amount')}]:[];
+  });
+}
+function taxSummary(rows,orgs) {
+  const split=state.usnSplit;
+  const keys=split==='company'?orgs:['WB','Ozon'].filter(m=>rows.some(r=>r.market===m));
+  const cols=keys.length>1?keys:[];
+  // Only reconcile the signed settlement. These amounts are not tax-register entries.
+  const cells=selected=>{
+    const lines=selected.flatMap(r=>r.lines);
+    const values=cols.map(key=>{
+      const part=lines.filter(t=>t[split]===key);
+      return '<td class="tax-part" data-label="'+esc(key)+'">'+(part.length?money(total(part,'amount')):'—')+'</td>';
+    }).join('');
+    return values+'<td class="tax-net">'+money(total(selected,'amount'))+'</td>';
+  };
+  const body=taxGroups.map(([key,label,description])=>{
+    const selected=rows.filter(r=>r.tax.bucket===key);
+    return '<tr class="tax-'+key+'"><th scope="row"><button data-usn-group="'+key+'" aria-controls="tax-breakdown" aria-pressed="'+(state.usnGroup===key)+'" '+(selected.length?'':'disabled')+'>'+
+      '<span class="tax-marker"></span><span class="tax-heading">'+label+' <span class="tax-count">'+selected.length+'</span></span>'+icon('next')+'</button>'+
+      '<small>'+description+'</small></th>'+cells(selected)+'</tr>';
+  }).join('');
+  return '<section class="card tax-card" id="tax-totals" tabindex="-1"><div class="section-head tax-top"><div><h2>Состав выплаты</h2>'+
+    '<p class="note">Нажмите на группу для расшифровки. Суммы показаны до налоговых корректировок.</p></div>'+
+    tabs([['market','По площадкам'],['company','По компаниям']],split,'usn-split')+'</div>'+
+    '<table class="tax-summary" aria-label="Группы статей УСН">'+articleHeader(['Группа статей',...cols,'Сумма в расчёте'])+
+    '<tbody>'+body+'</tbody><tfoot><tr><th scope="row">Итого по выборке</th>'+cells(rows)+'</tr></tfoot></table>'+
+    '<div class="tax-warning">'+icon('info')+'<div><b>Это сверка выплаты, а не налоговая база.</b> В доходах нужно исключить НДС продавца. '+
+    (rows.some(r=>r.market==='Ozon')?'По Ozon здесь стандартная комиссия. Для расходов возьмите стоимость услуг по актам после скидок. ':'')+
+    'Себестоимость товаров учитывается отдельно.</div></div></section>';
+}
+function taxDetail(rows) {
+  const options=taxGroups.filter(([key])=>rows.some(r=>r.tax.bucket===key));
+  const visible=rows.filter(r=>state.usnGroup==='all'||r.tax.bucket===state.usnGroup);
+  const body=visible.map(r=>'<tr><th scope="row"><button class="article-link" data-article="'+r.index+'">'+esc(r.name)+icon('next')+'</button>'+
+      '<small>'+esc(r.market)+'</small></th><td>'+taxBadge(r.tax)+'</td>'+amtCell(r.amount)+
+      '<td>'+esc(r.tax.note)+'</td></tr>').join('');
+  return '<section class="card tax-card" id="tax-breakdown" tabindex="-1"><div class="section-head tax-top">'+
+    '<div><h2>Расшифровка статей · '+visible.length+'</h2>'+
+    (state.usnGroup==='all'?'<p class="note">Нажмите на статью, чтобы открыть документы и платежи.</p>':
+      '<button class="text-btn" data-do="usn-back">'+icon('down')+'К сводной</button>')+'</div>'+
+    select('usn-group','Группа учёта',[['all','Все группы'],...options],state.usnGroup)+'</div>'+
+    '<table class="tax-detail" aria-label="Учёт каждой статьи">'+articleHeader(['Статья','Учёт по УСН','Сумма в расчёте','Как учитывать'])+
+    '<tbody>'+body+'</tbody></table></section>';
+}
+function taxPage(scope,channels) {
+  const rows=taxRows(scope.items);
+  if(state.usnGroup!=='all'&&!rows.some(r=>r.tax.bucket===state.usnGroup))state.usnGroup='all';
+  const dateFilter=select('usn-dates','Период документов',[['all','Весь декабрь'],['prior','Документы 2025'],['late','Декабрь в счетах 2026']],state.usnDates,'calendar');
+  const controls='<div class="section-head tools tax-filters">'+channels+'<span class="note">Декабрь 2025 в выплатах января 2026</span>'+dateFilter+'</div>';
+  if(!rows.length)return '<div class="article-page">'+controls+
+    '<div class="card empty">В январских счетах есть только начисления Ozon. У WB все декабрьские документы датированы 2025 годом.'+
+    '<button class="outline" data-do="usn-all">Показать весь декабрь</button></div></div>';
+  return '<div class="article-page tax-page">'+controls+taxSummary(rows,scope.orgs)+taxDetail(rows)+
+    '<details class="tax-help card"><summary>Как читать сводную и проверить правила УСН</summary>'+
+    '<p>Знак показывает, как статья повлияла на выплату. Возврат покупателю уменьшает доход, возврат комиссии уменьшает расход. Группа «Проверить» не входит в остальные три группы.</p>'+
+    '<p>Фильтр дат делит начисления по дате отчёта, выкупа или счёта. Это не год признания по УСН. Проверьте дату оплаты покупателем площадке и право распоряжаться деньгами. По прямому выкупу важна оплата или зачёт.</p>'+
+    '<p>Расходы подтверждают первичными документами и оплатой или зачётом. Налог рассчитывают отдельно по каждой компании. В Excel УСН собраны все компании, источники и сверка Ozon за полный месяц.</p>'+
+    '<p>Разъяснения ФНС: '+[
+      ['Учёт комиссии','rn77/news/activities_fts/14927948/'],['Оплата и возвраты','rn03/news/activities_fts/16317578/'],
+      ['Баллы и скидки','rn77/about_fts/about_nalog/16680502/'],['Входной НДС','rn64/news/activities_fts/16583331/'],
+      ['Расходы с 2026 года','rn55/ifns/imns55_42/events/16629849/']
+    ].map(([label,path])=>'<a href="https://www.nalog.gov.ru/'+path+'" target="_blank" rel="noopener noreferrer">'+label+'</a>').join(' · ')+'</p></details></div>';
+}
+function selectTaxGroup(key,jump) {
+  state.usnGroup=key;
+  const panel=$('#tax-breakdown');
+  panel.outerHTML=taxDetail(taxRows(articleScope().items));
+  $$('[data-usn-group]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.usnGroup===key)));
+  const target=$(jump?'#tax-breakdown':'#usn-group');
+  target.focus({preventScroll:true});
+  if(jump)target.scrollIntoView({block:'start'});
+}
+
 function renderArticles() {
   $('#coverage').innerHTML='';
   $('#filters').innerHTML='';
-  if(!db.articles){
+  const usn=state.tab==='usn';
+  if(!db.articles||(usn&&!db.articles.usn)){
     $('#content').innerHTML='<div class="empty card">Обновите страницу для загрузки сводной.</div>';
     return;
   }
   $('#filters').innerHTML=select('account','Компания',[['all','Все компании'],...db.accounts.map(a=>[a.id,a.name])],state.account,'bank')+
-    '<button class="outline" data-do="article-xlsx" title="Все компании и обе площадки">'+icon('download')+'Скачать Excel</button>';
+    '<button class="outline" data-do="article-xlsx" title="Все компании и обе площадки">'+icon('download')+(usn?'Скачать Excel УСН':'Скачать Excel')+'</button>';
   const scope=articleScope(),{report,orgs}=scope;
+  const channelTabs=tabs([['all','Все площадки'],['wb','WB'],['ozon','Ozon']],state.channel,'channel');
+  if(usn) {
+    $('#content').innerHTML=taxPage(scope,channelTabs);
+    return;
+  }
   const [base,extra,jan,bank]=['base','extra','jan','bank'].map(k=>total(report,k));
   const diff=bank-base-extra-jan, byArticle=state.articleMode==='lines', byDoc=state.articleMode==='docs';
   $('#content').innerHTML='<div class="article-page">'+
-    '<div class="section-head tools">'+tabs([['all','Все площадки'],['wb','WB'],['ozon','Ozon']],state.channel,'channel')+
+    '<div class="section-head tools">'+channelTabs+
     '<span class="note">Начисления за декабрь 2025 · зачисления в январе 2026</span></div>'+
     '<div class="metrics article-metrics">'+
     kpi('Документы 2025','check',money(base),'Отчёты, выкупы и счета до 31.12.2025','balance')+
@@ -679,7 +790,7 @@ function renderArticles() {
     '<section class="card article-panel"><div class="section-head article-top">'+
     tabs([['lines','По статьям'],['docs','По документам'],['payments','По платежам']],state.articleMode,'article-mode')+
     '<span class="note">'+(byArticle?'Нажмите на статью, чтобы увидеть документы и платежи.':byDoc?'Нажмите на документ для разбивки по статьям.':'Нажмите на платёж, чтобы проверить расчёт и первичные документы.')+'</span></div>'+
-    (byArticle && orgs.length>1?'<p class="note">В колонках компаний — только документы 2025 года. Январские счета показаны отдельно.</p>':'')+
+    (byArticle?'<div class="article-tax-link"><span class="note">'+(orgs.length>1?'В колонках компаний — только документы 2025 года. ':'')+'Метки под статьями показывают учёт по УСН.</span><button class="text-btn" data-tab="usn">Сводная УСН 15% '+icon('next')+'</button></div>':'')+
     (byDoc?'<p class="note">УПД подтверждают расходы в отчётах WB и не вычитаются повторно. Два счёта Ozon от 05.01 в одном платеже показаны вместе.</p>':'')+
     (byArticle?articleMatrix(scope):byDoc?documentMatrix(scope):receiptMatrix(report))+'</section>'+
     '<div class="article-check card"><div><h2>Сверка с банком</h2><p class="note">Платежей: '+report.length+' · с документами 2025 года: '+report.filter(p=>p.base!==0).length+'</p></div>'+
@@ -704,7 +815,8 @@ function showArticle(i,fee=false) {
       '<small>от '+date(t.issued)+' · период '+range(t.from,t.to)+'</small>'+
       (fee?'':'<small>'+postingNote(t)+'</small>')+
       '<button class="text-btn" data-related="'+esc(t.id)+'">Платёж № '+esc(t.order)+' от '+date(t.date)+'</button></article>').join('')+'</section>').join('');
-  modal(c.market+' · '+c.name,(fee?'<p class="note">Расчёт финансового отчёта WB. Не прибавляется к основной сводной.</p>':'')+html);
+  const taxNote=c.tax?'<div class="tax-explainer"><b>УСН 15%</b>'+taxBadge(c.tax)+'<p>'+esc(c.tax.note)+'</p></div>':'';
+  modal(c.market+' · '+c.name,(fee?'<p class="note">Расчёт финансового отчёта WB. Не прибавляется к основной сводной.</p>':taxNote)+html);
   $('#dialog').scrollTop=0;
 }
 function paymentBreakdown(id) {
@@ -718,11 +830,12 @@ function paymentBreakdown(id) {
       '<details class="math"><summary>'+esc(label)+' · '+money(total(a,'amount'))+'</summary>'+postingList(a)+'</details>').join('')+'</section>';
 }
 function downloadBook() {
-  const bytes=Uint8Array.from(atob(db.articles.workbook),c=>c.charCodeAt(0));
+  const book=state.tab==='usn'?db.articles.usn:db.articles;
+  const bytes=Uint8Array.from(atob(book.workbook),c=>c.charCodeAt(0));
   const link=document.createElement('a');
   const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
   link.href=url;
-  link.download='Сводная по статьям — документы 2025 и выплаты 2026.xlsx';
+  link.download=book.name||'Сводная по статьям — документы 2025 и выплаты 2026.xlsx';
   link.click();
   setTimeout(()=>URL.revokeObjectURL(url),2000);
 }
@@ -765,6 +878,7 @@ function categories() {
 }
 function help() {
   modal('Как читать отчёт',
+    '<h3>Статьи и УСН 15%</h3><p>Метки под статьями относятся к декабрьским начислениям в выплатах января 2026 года. В «УСН 15%» нажмите на группу, затем на статью, чтобы перейти к документам. Суммы сверяют выплату, они не заменяют расчёт налоговой базы.</p>'+
     '<h3>Обороты — не прибыль</h3><p>Поступления и списания включают все движения по расчётным счетам: в том числе займы, переводы на депозит и обратно. Разница показывает, на сколько изменился остаток денег, а не сколько заработала компания.</p>'+
     '<h3>Период и остатки</h3><p>Учитывается дата зачисления или списания банком, а не дата поручения. Суммы сверены по дням с выписками до копейки. Если даты начала различаются, начальный остаток — сумма первых доступных остатков каждой компании. Дни без выписки не считаются нулевыми.</p>'+
     '<h3>Переводы между счетами</h3><p>По умолчанию показаны банковские обороты. В сводке можно убрать обе стороны совпадающих переводов между загруженными счетами. Сверяем дату, номер, сумму и оба счёта. Если есть только одна сторона, она остаётся. Фильтр не меняет остатки.</p>'+
@@ -802,6 +916,10 @@ document.addEventListener('change',e=>{
     state.page=0;
     if(!scope().rows.some(r=>r.category===state.category)) state.category='';
     render();
+  } else if (el.id==='usn-dates') {
+    state.usnDates=el.value;render();
+  } else if (el.id==='usn-group') {
+    selectTaxGroup(el.value,false);
   } else if (el.id==='matchStatus') {
     state.matchStatus=el.value;state.page=0;listResults();
   } else if (el.id==='category') {
@@ -817,6 +935,13 @@ document.addEventListener('click',e=>{
   if (!el || !db) return;
   const d=el.dataset;
   if(d.tab) return go(d.tab);
+  if(d.usnGroup) return selectTaxGroup(d.usnGroup,true);
+  if(d.do==='usn-back') {
+    $('#tax-totals').focus({preventScroll:true});
+    return $('#tax-totals').scrollIntoView({block:'start'});
+  }
+  if(d.usnSplit) {state.usnSplit=d.usnSplit;return render();}
+  if(d.do==='usn-all') {state.usnDates='all';return render();}
   if(d.articleMode) {state.articleMode=d.articleMode;return render();}
   if(d.statement!==undefined) return showStatement(+d.statement);
   if(d.article!==undefined) return showArticle(+d.article);
