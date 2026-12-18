@@ -88,7 +88,7 @@ async function unlock(raw, remember = $('#remember').checked) {
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat?v=8',{credentials:'omit',cache:'no-store',redirect:'error'});
+    const result = await fetch('./report.dat?v=9',{credentials:'omit',cache:'no-store',redirect:'error'});
     if (!result.ok) throw Error();
     const bytes = new Uint8Array(await result.arrayBuffer());
     stage = 'key';
@@ -693,6 +693,7 @@ function taxRows(items) {
 }
 function taxSummary(rows,orgs) {
   const split=state.usnSplit;
+  const vatNote=db.articles.usn.vat2026?.[orgs.length===1?orgs[0]:'all'];
   const keys=split==='company'?orgs:['WB','Ozon'].filter(m=>rows.some(r=>r.market===m));
   const cols=keys.length>1?keys:[];
   // Only reconcile the signed settlement. These amounts are not tax-register entries.
@@ -715,7 +716,9 @@ function taxSummary(rows,orgs) {
     tabs([['market','По площадкам'],['company','По компаниям']],split,'usn-split')+'</div>'+
     '<table class="tax-summary" aria-label="Группы статей УСН">'+articleHeader(['Группа статей',...cols,'Сумма в расчёте'])+
     '<tbody>'+body+'</tbody><tfoot><tr><th scope="row">Итого по выборке</th>'+cells(rows)+'</tr></tfoot></table>'+
-    '<div class="tax-warning">'+icon('info')+'<div><b>НДС 5% без вычета.</b> Входной НДС включён в расходы с услугой. Из дохода исключите НДС продавца. '+
+    '<div class="tax-warning">'+icon('info')+'<div>'+
+    (vatNote?'<b>НДС продавца в 2026 году:</b> '+esc(vatNote)+'<br>':'')+
+    'Ставка зависит от даты операции, а не от зачисления выплаты. При 5% входной НДС учитывается в стоимости услуги без вычета. '+
     (rows.some(r=>r.market==='Ozon')?'По Ozon здесь стандартная комиссия. Для расходов возьмите стоимость услуг по актам после скидок. ':'')+
     'Это сверка выплаты, а не налоговая база.</div></div></section>';
 }
@@ -859,6 +862,7 @@ function taxPage(scope,channels) {
     '<p>Расходы подтверждают первичными документами и оплатой или зачётом. Налог рассчитывают отдельно по каждой компании. В Excel УСН собраны все компании, источники и сверка Ozon за полный месяц.</p>'+
     '<p>Разъяснения ФНС: '+[
       ['Учёт комиссии','rn77/news/activities_fts/14927948/'],['Оплата и возвраты','rn03/news/activities_fts/16317578/'],
+      ['НДС с продаж','rn28/news/activities_fts/16608972/'],
       ['Баллы и скидки','rn77/about_fts/about_nalog/16680502/'],['Входной НДС','rn64/news/activities_fts/16583331/'],
       ['Расходы с 2026 года','rn55/ifns/imns55_42/events/16629849/'],['Стоимость товаров','rn77/news/archive/3776742/']
     ].map(([label,path])=>'<a href="https://www.nalog.gov.ru/'+path+'" target="_blank" rel="noopener noreferrer">'+label+'</a>').join(' · ')+'</p></details></div>';
