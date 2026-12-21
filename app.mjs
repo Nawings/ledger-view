@@ -1,5 +1,5 @@
 import { parseFiles, period, total, sumIn, sumOut, group, norm } from './ledger.mjs';
-import {renderYear} from './annual.mjs?v=12';
+import {renderYear} from './annual.mjs?v=13';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -79,6 +79,94 @@ function deviceKey(action, key) {
     };
   });
 }
+// Only ciphertext is cached. A short live prefix checks for a new publication
+// even when report.dat was replaced without changing the app version.
+const archiveURL='./report.dat?v=13';
+const archiveCache='ledger-view-encrypted-v1';
+function progress(title,loaded=0,size=0) {
+  const meter=$('#load-progress');
+  $('#load-title').textContent=title;
+  if(size) meter.value=Math.min(1,loaded/size);
+  else meter.removeAttribute('value');
+  $('#load-size').textContent=size ? Math.floor(100*loaded/size)+'% · '+(loaded/1048576).toFixed(1)+' из '+(size/1048576).toFixed(1)+' МБ' : '';
+}
+async function archiveRequest(start,end,onChunk,signal) {
+  const controller=new AbortController();
+  const cancel=()=>controller.abort();
+  let timer;
+  const arm=()=>{clearTimeout(timer);timer=setTimeout(cancel,20000)};
+  signal?.addEventListener('abort',cancel,{once:true});
+  arm();
+  try {
+    const headers=start==null?{}:{Range:'bytes='+start+'-'+end};
+    const res=await fetch(archiveURL,{headers,credentials:'omit',cache:'no-store',redirect:'error',signal:controller.signal});
+    if(!res.ok)throw Error('Archive unavailable');
+    const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get('Content-Range')||'');
+    const partial=res.status===206;
+    if(partial&&(!range||+range[1]!==start||+range[2]!==Math.min(end,+range[3]-1)))throw Error('Unexpected range');
+    const size=partial?+range[3]:Number(res.headers.get('Content-Length'));
+    const stream=res.body.getReader(),pieces=[];
+    let length=0;
+    for(;;){
+      const {done,value}=await stream.read();
+      if(done)break;
+      arm();pieces.push(value);length+=value.length;
+      onChunk(value.length,size,partial);
+    }
+    const bytes=new Uint8Array(length);
+    let offset=0;
+    for(const piece of pieces){bytes.set(piece,offset);offset+=piece.length}
+    if(!length||(partial&&length!==+range[2]-start+1))throw Error('Incomplete archive');
+    return {bytes,size,partial};
+  } finally {clearTimeout(timer);signal?.removeEventListener('abort',cancel)}
+}
+async function loadArchive(){
+  let received=0;
+  const show=(count,size)=>{received+=count;progress('Загружаем выписки',received,size)};
+  const controller=new AbortController();
+  try {
+    const first=await archiveRequest(0,65535,show);
+    if(!first.partial||first.size===first.bytes.length)return first.bytes;
+    const {size}=first;
+    try {
+      const storage=await caches.open(archiveCache);
+      const hit=await storage.match(archiveURL);
+      if(hit){
+        const copy=new Uint8Array(await hit.arrayBuffer());
+        if(copy.length===size&&first.bytes.every((b,i)=>copy[i]===b))return copy;
+      }
+    } catch { /* Private mode and storage limits must not block opening. */ }
+    const bytes=new Uint8Array(size);
+    bytes.set(first.bytes);
+    const step=512*1024;
+    let next=first.bytes.length;
+    async function worker(){
+      while(next<size&&!controller.signal.aborted){
+        const start=next;next+=step;
+        const end=Math.min(start+step,size)-1;
+        const part=await archiveRequest(start,end,(count,full,partial)=>{
+          if(!partial||size!==full)throw Error('Archive changed');
+          show(count,size);
+        },controller.signal);
+        bytes.set(part.bytes,start);
+      }
+    }
+    await Promise.all(Array.from({length:4},worker));
+    if(received!==size)throw Error('Missing bytes');
+    return bytes;
+  } catch {
+    // Networks that strip range headers or interrupt a part get a full retry.
+    controller.abort();received=0;
+    progress('Пробуем загрузить архив целиком…');
+    return (await archiveRequest(null,null,show)).bytes;
+  }
+}
+async function rememberArchive(bytes){
+  try {
+    const storage=await caches.open(archiveCache);
+    await storage.put(archiveURL,new Response(bytes));
+  } catch { /* Cache is an optional speedup, never required for access. */ }
+}
 async function unlock(raw, remember = $('#remember').checked) {
   if (busy || db) return;
   const saved = typeof raw !== 'string';
@@ -91,14 +179,18 @@ async function unlock(raw, remember = $('#remember').checked) {
   if (!saved && !/^[\w-]{43}$/.test(secret)) return fail('Нужен ключ из файла «Ключ.txt» (43 символа).');
   if (!crypto.subtle || !globalThis.DecompressionStream) return fail('Откройте сайт по HTTPS в актуальном Chrome, Edge, Firefox или Safari.');
   busy = true;
+  $('#retry').hidden=true;$('#retry').onclick=null;
   $('#error').textContent = '';
+  $('#loading').hidden=false;$('#gate').hidden=true;
+  window.scrollTo(0,0);
+  $('#load-hint').hidden=true;
+  progress('Подключаемся к хранилищу…');
   $('#enter').disabled = true;
   $('#enter').textContent = 'Проверяем выписки…';
   let stage = 'load';
   try {
-    const result = await fetch('./report.dat?v=12',{credentials:'omit',cache:'no-store',redirect:'error'});
-    if (!result.ok) throw Error();
-    const bytes = new Uint8Array(await result.arrayBuffer());
+    const bytes=await loadArchive();
+    progress('Проверяем и открываем отчёт…');
     stage = 'key';
     let key = raw;
     if (!saved) {
@@ -108,6 +200,7 @@ async function unlock(raw, remember = $('#remember').checked) {
     }
     const plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},key,bytes.slice(12));
     stage = 'data';
+    void rememberArchive(bytes);
     const stream = new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'));
     const originals = await new Response(stream).json();
     db = parseFiles(originals);
@@ -127,7 +220,7 @@ async function unlock(raw, remember = $('#remember').checked) {
     render();
     $('#access-status').textContent = '';
     if (!saved && remember) {
-      try { await deviceKey('save',key); }
+      try { await Promise.race([deviceKey('save',key),new Promise((_,reject)=>setTimeout(reject,4000))]); }
       catch { $('#access-status').textContent = 'Браузер не сохранил вход. Открывайте отчёт через ярлык на рабочем столе.'; }
     }
     $('#key').value = '';
@@ -138,6 +231,11 @@ async function unlock(raw, remember = $('#remember').checked) {
     window.scrollTo(0,0);
   } catch {
     db = null;
+    if(stage==='load'){
+      $('#retry').hidden=false;$('#key').value='';
+      $('#retry').onclick=()=>unlock(raw,remember);
+    }
+    if(stage==='key')globalThis.caches?.delete(archiveCache).catch(()=>{});
     fail({load:'Не удалось скачать архив. Проверьте соединение и повторите.',key:'Ключ не подошёл или архив повреждён.',data:'Ошибка разбора или сверки выписок. Не удалось открыть отчёт.'}[stage]);
   } finally {
     busy = false;
@@ -172,14 +270,17 @@ if (window.opener && window.top === window) {
 }
 async function start() {
   if (window.self !== window.top) {
-    $('#loading').textContent = 'Откройте отчёт в отдельной вкладке.';
+    $('#load-title').textContent='Откройте отчёт в отдельной вкладке';
+    $('#load-progress').hidden=true;
+    $('#load-size').innerHTML='<a href="./" target="_blank" rel="noopener noreferrer">Открыть выписки</a>';
+    $('#load-hint').hidden=true;
     return;
   }
   // The personal shortcut sends the key in a fragment, never in the HTTP request.
   const token = /^#device=([\w-]{43})$/.exec(location.hash);
   if (location.hash || location.search) history.replaceState(null,'',tabPath(linkedTab()));
   if (token) return unlock(token[1],true);
-  const key = await deviceKey('read').catch(() => null);
+  const key = await Promise.race([deviceKey('read').catch(()=>null),new Promise(resolve=>setTimeout(()=>resolve(null),4000))]);
   if (busy || db) return;
   if (key) return unlock(key);
   $('#loading').hidden = true;
@@ -1124,6 +1225,7 @@ document.addEventListener('click',e=>{
       return go(current,{from:minDate,to:maxDate});
     }
     case 'lock':
+      globalThis.caches?.delete(archiveCache).catch(()=>{});
       return deviceKey('remove').then(lock, () => {
         lock();
         $('#error').textContent='Не удалось удалить сохранённый вход. Чтобы выйти, очистите данные этого сайта в браузере.';
